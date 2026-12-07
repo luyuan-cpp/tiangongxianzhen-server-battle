@@ -192,6 +192,10 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 	if r.weeklyAffixID == 4 { // Fire week: 15% tighter wave prep interval
 		r.waveDelayMult *= 0.85
 	}
+	// Wuxing 5-point elastic spawn ring around central core (clean spacing for 1..5 players)
+	spawnOffsets := [][2]float64{
+		{-1.5, -1.6}, {1.5, -1.6}, {-2.2, 1.4}, {2.2, 1.4}, {0.0, -2.5},
+	}
 	for i, p := range req.Players {
 		s1 := p.Skill1ID
 		if s1 == "" {
@@ -205,13 +209,14 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		if seal == "" {
 			seal = "seal_pozhen_rui"
 		}
+		off := spawnOffsets[i%len(spawnOffsets)]
 		r.players[p.PlayerID] = &protocol.PlayerState{
 			PlayerID:    p.PlayerID,
 			Nickname:    p.Nickname,
 			SkinID:      p.SkinID,
 			Online:      false,
-			X:           float64(CoreTileX) + float64(i%2)*1.5 - 0.75,
-			Y:           float64(CoreTileY) - 1.5,
+			X:           float64(CoreTileX) + off[0],
+			Y:           float64(CoreTileY) + off[1],
 			Skill1ID:    s1,
 			Skill2ID:    s2,
 			SealID:      seal,
@@ -545,6 +550,25 @@ func (r *Room) castCommanderSkillLocked(p *protocol.PlayerState, skillID string,
 			r.copper += 15
 		}
 		*cdPtr = baseCD
+
+	case "skill_lihuo_fenzhen":
+		baseCD := 19.0 * cdScale
+		burst := 45
+		burnDur := 5.0
+		if p.SealID == "seal_lihuo_zhuo" {
+			resonated = true
+			burst += 35
+			burnDur = 10.0
+		}
+		for _, e := range r.enemies {
+			if dist(e.X, e.Y, tx, ty) <= 6.5 {
+				e.HP -= burst
+				if burnDur > e.burnTimer {
+					e.burnTimer = burnDur
+				}
+			}
+		}
+		*cdPtr = baseCD
 	default:
 		return errors.New("unknown commander skill: " + skillID)
 	}
@@ -561,13 +585,13 @@ func (r *Room) castCommanderSkillLocked(p *protocol.PlayerState, skillID string,
 func (r *Room) spawnNextWaveLocked() {
 	r.wave++
 	r.phase = "wave"
-	// Xuanming pve-team-size-matching principle: scale enemy wave gently with squad size (1..4)
+	// Xuanming pve-team-size-matching principle: scale enemy wave gently with squad size (1..5 Wuxing elastic)
 	playerScale := len(r.players)
 	if playerScale < 1 {
 		playerScale = 1
 	}
-	if playerScale > 4 {
-		playerScale = 4
+	if playerScale > 5 {
+		playerScale = 5
 	}
 	count := 2 + r.wave + playerScale
 	for i := 0; i < count; i++ {

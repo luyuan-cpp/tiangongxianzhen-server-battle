@@ -45,6 +45,9 @@ func TestCoopFactoryDefenseSimulationAndSettlement(t *testing.T) {
 		Players: []protocol.RoomPlayerSeed{
 			{PlayerID: "p1", Nickname: "道友甲", SkinID: "skin_caishen_qdao", Skill1ID: "skill_pozhen_leizhen", Skill2ID: "skill_taiping_lingdun", SealID: "seal_pozhen_rui"},
 			{PlayerID: "p2", Nickname: "道友乙", SkinID: "skin_jinyuanbao", Skill1ID: "skill_qinglian_runsheng", Skill2ID: "skill_xuanjing_yufa", SealID: "seal_kudong_ji"},
+			{PlayerID: "p3", Nickname: "离火道友", SkinID: "skin_caishen_qdao", Skill1ID: "skill_lihuo_fenzhen", Skill2ID: "skill_xuanjing_yufa", SealID: "seal_lihuo_zhuo"},
+			{PlayerID: "p4", Nickname: "玄水道友", SkinID: "skin_jinyuanbao", Skill1ID: "skill_xuanjing_yufa", Skill2ID: "skill_taiping_lingdun", SealID: "seal_juxi_yuan"},
+			{PlayerID: "p5", Nickname: "厚土道友", SkinID: "skin_caishen_qdao", Skill1ID: "skill_taiping_lingdun", Skill2ID: "skill_qinglian_runsheng", SealID: "seal_guzhen_shou"},
 		},
 	}, func(cb protocol.SettlementCallback) {
 		if cb.CombatBonus != 0 || cb.MapID != "jade_spring_realm" || cb.SharedMapSkinID != "map_skin_spring_wealth_set" {
@@ -64,12 +67,15 @@ func TestCoopFactoryDefenseSimulationAndSettlement(t *testing.T) {
 	if err := room.HandleMessage("p1", protocol.ClientMessage{Type: "cast_skill", SkillID: "skill_pozhen_leizhen", X: 16, Y: 12}); err != nil {
 		t.Fatalf("cast_skill failed: %v", err)
 	}
+	if err := room.HandleMessage("p3", protocol.ClientMessage{Type: "cast_skill", SkillID: "skill_lihuo_fenzhen", X: 16, Y: 12}); err != nil {
+		t.Fatalf("cast_skill lihuo failed: %v", err)
+	}
 	if err := room.HandleMessage("p2", protocol.ClientMessage{Type: "cast_firework"}); err != nil {
 		t.Fatalf("cast_firework failed: %v", err)
 	}
 	snapSkill := room.Snapshot()
-	if snapSkill.WeeklyAffixID != 1 || snapSkill.LastFireworkBy != "道友乙" || snapSkill.Players[0].ResonanceTriggers != 1 {
-		t.Fatalf("expected resonance trigger and firework broadcast, got %+v", snapSkill)
+	if snapSkill.WeeklyAffixID != 1 || snapSkill.LastFireworkBy != "道友乙" || len(snapSkill.Players) != 5 || snapSkill.Players[0].ResonanceTriggers != 1 || snapSkill.Players[2].ResonanceTriggers != 1 {
+		t.Fatalf("expected 5-player Wuxing squad + resonance triggers + firework broadcast, got %+v", snapSkill)
 	}
 
 	// Build regen-projector, force-projector, power-node, and deploy blueprint
@@ -84,6 +90,13 @@ func TestCoopFactoryDefenseSimulationAndSettlement(t *testing.T) {
 	}
 	if err := room.HandleMessage("p2", protocol.ClientMessage{Type: "deploy_blueprint", BlueprintID: "twin_duo_bunker", TileX: 13, TileY: 12}); err != nil {
 		t.Fatalf("deploy blueprint: %v", err)
+	}
+	// Additional Wuxing squad members place flank turrets so 5-player scaled wave is cleared cleanly
+	if err := room.HandleMessage("p3", protocol.ClientMessage{Type: "place_block", BlockType: "duo", TileX: 18, TileY: 11}); err != nil {
+		t.Fatalf("p3 place duo: %v", err)
+	}
+	if err := room.HandleMessage("p4", protocol.ClientMessage{Type: "place_block", BlockType: "duo", TileX: 14, TileY: 11}); err != nil {
+		t.Fatalf("p4 place duo: %v", err)
 	}
 	if err := room.HandleMessage("p1", protocol.ClientMessage{Type: "start_wave"}); err != nil {
 		t.Fatalf("start_wave: %v", err)
