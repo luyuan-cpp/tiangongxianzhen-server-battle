@@ -81,6 +81,9 @@ type RoomPlayerSeed struct {
 	Nickname    string `json:"nickname"`
 	SkinID      string `json:"skin_id"`
 	RoomThemeID string `json:"room_theme_id"`
+	Skill1ID    string `json:"skill_1_id"`
+	Skill2ID    string `json:"skill_2_id"`
+	SealID      string `json:"seal_id"`
 	CombatBonus int    `json:"combat_bonus"`
 }
 
@@ -90,7 +93,9 @@ type CreateRoomRequest struct {
 	Mode                string           `json:"mode"`   // standard | endless
 	MapID               string           `json:"map_id"` // default_spirit_valley | jade_spring_realm | artisan_foundry
 	MaxWaves            int              `json:"max_waves"`
-	ExtraRerolls        int              `json:"extra_rerolls"` // Bounded [0..1] from voluntary ad / ad-free card
+	ExtraRerolls        int              `json:"extra_rerolls"`   // Bounded [0..1] from voluntary ad / ad-free card
+	WeeklyAffixID       int              `json:"weekly_affix_id"` // Frozen 1..5 Wuxing affix (0 = none)
+	SeasonID            int              `json:"season_id"`       // Active season theme 1..10
 	Affixes             []string         `json:"affixes"`
 	SharedThemeID       string           `json:"shared_theme_id"`
 	SharedMapSkinID     string           `json:"shared_map_skin_id"`
@@ -111,7 +116,7 @@ type CreateRoomResponse struct {
 
 // ClientMessage is sent from Unity/WebGL clients over WSS/WS.
 type ClientMessage struct {
-	Type        string  `json:"type"` // move_builder | place_block | remove_block | deploy_blueprint | start_wave | choose_encounter | reroll_encounter | skip_encounter | send_emote | finish_extract | ping
+	Type        string  `json:"type"` // move_builder | place_block | remove_block | deploy_blueprint | cast_skill | cast_firework | start_wave | choose_encounter | reroll_encounter | skip_encounter | send_emote | finish_extract | ping
 	Seq         int     `json:"seq"`
 	X           float64 `json:"x"`
 	Y           float64 `json:"y"`
@@ -120,6 +125,7 @@ type ClientMessage struct {
 	BlockType   string  `json:"block_type"`
 	Rotation    int     `json:"rotation"`
 	BlueprintID string  `json:"blueprint_id"`
+	SkillID     string  `json:"skill_id"`
 	ChoiceID    string  `json:"choice_id"`
 	EmoteID     string  `json:"emote_id"`
 	ClientMs    int64   `json:"client_ms"`
@@ -131,15 +137,21 @@ type ResourceEntry struct {
 }
 
 type PlayerState struct {
-	PlayerID    string  `json:"player_id"`
-	Nickname    string  `json:"nickname"`
-	SkinID      string  `json:"skin_id"`
-	Online      bool    `json:"online"`
-	X           float64 `json:"x"`
-	Y           float64 `json:"y"`
-	BuiltCount  int     `json:"built_count"`
-	KillsAssist int     `json:"kills_assist"`
-	CombatBonus int     `json:"combat_bonus"`
+	PlayerID          string  `json:"player_id"`
+	Nickname          string  `json:"nickname"`
+	SkinID            string  `json:"skin_id"`
+	Online            bool    `json:"online"`
+	X                 float64 `json:"x"`
+	Y                 float64 `json:"y"`
+	BuiltCount        int     `json:"built_count"`
+	KillsAssist       int     `json:"kills_assist"`
+	Skill1ID          string  `json:"skill_1_id"`
+	Skill1CD          float64 `json:"skill_1_cd"`
+	Skill2ID          string  `json:"skill_2_id"`
+	Skill2CD          float64 `json:"skill_2_cd"`
+	SealID            string  `json:"seal_id"`
+	ResonanceTriggers int     `json:"resonance_triggers"`
+	CombatBonus       int     `json:"combat_bonus"`
 }
 
 type BuildingState struct {
@@ -244,6 +256,8 @@ type ServerSnapshot struct {
 	RoomID          string            `json:"room_id"`
 	RoomCode        string            `json:"room_code"`
 	MapID           string            `json:"map_id"`
+	WeeklyAffixID   int               `json:"weekly_affix_id"`
+	SeasonID        int               `json:"season_id"`
 	Tick            int               `json:"tick"`
 	Phase           string            `json:"phase"` // prep | wave | encounter | victory | defeat
 	Wave            int               `json:"wave"`
@@ -255,6 +269,8 @@ type ServerSnapshot struct {
 	CoreMaxHP       int               `json:"core_max_hp"`
 	SharedThemeID   string            `json:"shared_theme_id"`
 	SharedMapSkinID string            `json:"shared_map_skin_id"`
+	LastSkillEvent  string            `json:"last_skill_event"`
+	LastFireworkBy  string            `json:"last_firework_by"`
 	CombatBonus     int               `json:"combat_bonus"`
 	ServerMs       int64             `json:"server_ms"`
 	EchoClientMs   int64             `json:"echo_client_ms"`

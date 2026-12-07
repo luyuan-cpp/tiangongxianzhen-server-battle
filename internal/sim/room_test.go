@@ -37,12 +37,14 @@ func TestCoopFactoryDefenseSimulationAndSettlement(t *testing.T) {
 		MapID:           "jade_spring_realm",
 		MaxWaves:        2,
 		ExtraRerolls:    1,
+		WeeklyAffixID:   1, // Metal week
+		SeasonID:        1,
 		Affixes:         []string{"rich_veins"},
 		SharedThemeID:   "theme_spring_wealth_hall",
 		SharedMapSkinID: "map_skin_spring_wealth_set",
 		Players: []protocol.RoomPlayerSeed{
-			{PlayerID: "p1", Nickname: "道友甲", SkinID: "skin_caishen_qdao"},
-			{PlayerID: "p2", Nickname: "道友乙", SkinID: "skin_jinyuanbao"},
+			{PlayerID: "p1", Nickname: "道友甲", SkinID: "skin_caishen_qdao", Skill1ID: "skill_pozhen_leizhen", Skill2ID: "skill_taiping_lingdun", SealID: "seal_pozhen_rui"},
+			{PlayerID: "p2", Nickname: "道友乙", SkinID: "skin_jinyuanbao", Skill1ID: "skill_qinglian_runsheng", Skill2ID: "skill_xuanjing_yufa", SealID: "seal_kudong_ji"},
 		},
 	}, func(cb protocol.SettlementCallback) {
 		if cb.CombatBonus != 0 || cb.MapID != "jade_spring_realm" || cb.SharedMapSkinID != "map_skin_spring_wealth_set" {
@@ -57,6 +59,18 @@ func TestCoopFactoryDefenseSimulationAndSettlement(t *testing.T) {
 
 	_ = room.PlayerConnect(protocol.JoinTicket{RoomID: "r-coop-1", PlayerID: "p1", Nickname: "道友甲"})
 	_ = room.PlayerConnect(protocol.JoinTicket{RoomID: "r-coop-1", PlayerID: "p2", Nickname: "道友乙"})
+
+	// Test commander active skill + seal resonance + celebration firework
+	if err := room.HandleMessage("p1", protocol.ClientMessage{Type: "cast_skill", SkillID: "skill_pozhen_leizhen", X: 16, Y: 12}); err != nil {
+		t.Fatalf("cast_skill failed: %v", err)
+	}
+	if err := room.HandleMessage("p2", protocol.ClientMessage{Type: "cast_firework"}); err != nil {
+		t.Fatalf("cast_firework failed: %v", err)
+	}
+	snapSkill := room.Snapshot()
+	if snapSkill.WeeklyAffixID != 1 || snapSkill.LastFireworkBy != "道友乙" || snapSkill.Players[0].ResonanceTriggers != 1 {
+		t.Fatalf("expected resonance trigger and firework broadcast, got %+v", snapSkill)
+	}
 
 	// Build regen-projector, force-projector, power-node, and deploy blueprint
 	if err := room.HandleMessage("p1", protocol.ClientMessage{Type: "place_block", BlockType: "regen-projector", TileX: 15, TileY: 11}); err != nil {

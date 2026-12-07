@@ -28,8 +28,11 @@ type buildingEnt struct {
 
 type enemyEnt struct {
 	protocol.EnemyState
-	def       EnemyDef
-	fireTimer float64
+	def        EnemyDef
+	fireTimer  float64
+	vulnTimer  float64 // Armor break / vulnerability from 紫霄雷阵
+	burnTimer  float64 // Fire weekly affix DoT
+	armorShield float64 // Metal weekly affix 10% armor shield
 }
 
 type projEnt struct {
@@ -45,6 +48,8 @@ type Room struct {
 	code                string
 	mode                string
 	mapID               string
+	weeklyAffixID       int // Frozen 1..5 Wuxing affix (0 = none)
+	seasonID            int
 	endless             bool
 	maxWaves            int
 	sharedThemeID       string
@@ -53,25 +58,29 @@ type Room struct {
 	affixes             []string
 	activeBuffs         []string
 
-	startedAt      time.Time
-	tick           int
-	phase          string
-	wave           int
-	wavePrepTimer  float64
-	enemiesSlain   int
-	coreHP         int
-	coreMaxHP      int
-	nextEntityID   int
-	rerollsLeft    int
-	encounterIdx   int
-	miningMult     float64
-	fireRateMult   float64
-	costDiscount   float64
-	enemyHPMult    float64
-	waveDelayMult  float64
-	copper         int
-	lead           int
-	silicon        int
+	startedAt        time.Time
+	tick             int
+	phase            string
+	wave             int
+	wavePrepTimer    float64
+	enemiesSlain     int
+	coreHP           int
+	coreMaxHP        int
+	nextEntityID     int
+	rerollsLeft      int
+	encounterIdx     int
+	miningMult       float64
+	fireRateMult     float64
+	costDiscount     float64
+	enemyHPMult      float64
+	waveDelayMult    float64
+	overclockTimer   float64 // 玄镜催阵 temporary overclock window
+	tempCoreShield   float64 // 太清灵盾 temporary shield pool
+	lastSkillEvent   string
+	lastFireworkBy   string
+	copper           int
+	lead             int
+	silicon          int
 
 	players     map[string]*protocol.PlayerState
 	buildings   map[int]*buildingEnt
@@ -105,6 +114,9 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		}
 	}
 
+	if req.WeeklyAffixID < 0 || req.WeeklyAffixID > 5 {
+		return nil, errors.New("invalid weekly_affix_id (must be 0..5)")
+	}
 	mapID := req.MapID
 	if mapID == "" {
 		mapID = "default_spirit_valley"
@@ -119,6 +131,8 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		code:                req.RoomCode,
 		mode:                req.Mode,
 		mapID:               mapID,
+		weeklyAffixID:       req.WeeklyAffixID,
+		seasonID:            req.SeasonID,
 		endless:             endless,
 		maxWaves:            maxWaves,
 		sharedThemeID:       req.SharedThemeID,
@@ -175,7 +189,22 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		r.placeRawBuilding("power-node", CoreTileX, CoreTileY+2, 0, "system")
 	}
 
+	if r.weeklyAffixID == 4 { // Fire week: 15% tighter wave prep interval
+		r.waveDelayMult *= 0.85
+	}
 	for i, p := range req.Players {
+		s1 := p.Skill1ID
+		if s1 == "" {
+			s1 = "skill_pozhen_leizhen"
+		}
+		s2 := p.Skill2ID
+		if s2 == "" {
+			s2 = "skill_taiping_lingdun"
+		}
+		seal := p.SealID
+		if seal == "" {
+			seal = "seal_pozhen_rui"
+		}
 		r.players[p.PlayerID] = &protocol.PlayerState{
 			PlayerID:    p.PlayerID,
 			Nickname:    p.Nickname,
@@ -183,6 +212,9 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 			Online:      false,
 			X:           float64(CoreTileX) + float64(i%2)*1.5 - 0.75,
 			Y:           float64(CoreTileY) - 1.5,
+			Skill1ID:    s1,
+			Skill2ID:    s2,
+			SealID:      seal,
 			CombatBonus: 0,
 		}
 	}
@@ -335,6 +367,13 @@ func (r *Room) HandleMessage(playerID string, msg protocol.ClientMessage) error 
 		r.wavePrepTimer = 4.0 * r.waveDelayMult
 		return nil
 
+	case "cast_skill":
+		return r.castCommanderSkillLocked(p, msg.SkillID, msg.X, msg.Y)
+
+	case "cast_firework":
+		r.lastFireworkBy = p.Nickname
+		return nil
+
 	case "send_emote":
 		r.lastEmote = protocol.EmoteBroadcast{
 			PlayerID: p.PlayerID,
@@ -422,10 +461,115 @@ func (r *Room) applyEncounterLocked(choiceID string) error {
 	return nil
 }
 
+func (r *Room) castCommanderSkillLocked(p *protocol.PlayerState, skillID string, tx, ty float64) error {
+	if r.phase == "victory" || r.phase == "defeat" {
+		return errors.New("match ended")
+	}
+	var cdPtr *float64
+	switch skillID {
+	case p.Skill1ID:
+		cdPtr = &p.Skill1CD
+	case p.Skill2ID:
+		cdPtr = &p.Skill2CD
+	default:
+		return errors.New("skill not equipped in player loadout")
+	}
+	if *cdPtr > 0 {
+		return errors.New("skill on cooldown")
+	}
+	if tx == 0 && ty == 0 {
+		tx, ty = float64(CoreTileX), float64(CoreTileY)
+	}
+	cdScale := 1.0
+	if r.weeklyAffixID == 3 { // Water week: -15% commander skill CD
+		cdScale *= 0.85
+	}
+	resonated := false
+
+	switch skillID {
+	case "skill_pozhen_leizhen":
+		baseCD := 18.0 * cdScale
+		for _, e := range r.enemies {
+			if dist(e.X, e.Y, tx, ty) <= 6.5 {
+				e.HP -= 55
+				e.vulnTimer = 6.0
+				if p.SealID == "seal_pozhen_rui" && e.armorShield > 0 {
+					e.armorShield = 0
+				}
+			}
+		}
+		if p.SealID == "seal_pozhen_rui" {
+			resonated = true
+			baseCD *= 0.70 // 30% cooldown refund resonance
+		}
+		*cdPtr = baseCD
+
+	case "skill_taiping_lingdun":
+		baseCD := 22.0 * cdScale
+		shieldAmt := 220.0
+		if p.SealID == "seal_guzhen_shou" {
+			resonated = true
+			shieldAmt *= 1.15 // +15% shield resonance
+		}
+		r.tempCoreShield += shieldAmt
+		*cdPtr = baseCD
+
+	case "skill_qinglian_runsheng":
+		baseCD := 20.0 * cdScale
+		for _, b := range r.buildings {
+			if dist(float64(b.TileX), float64(b.TileY), tx, ty) <= 6.5 {
+				heal := 140
+				if p.SealID == "seal_kudong_ji" && b.HP*100 <= b.MaxHP*40 {
+					heal = int(float64(heal) * 1.20)
+				}
+				b.HP = minInt(b.MaxHP, b.HP+heal)
+				if b.BlockType == "core-shard" {
+					r.coreHP = b.HP
+				}
+			}
+		}
+		if r.weeklyAffixID == 2 { // Wood week: healing grants +10 copper
+			r.copper += 10
+		}
+		if p.SealID == "seal_kudong_ji" {
+			resonated = true
+			baseCD *= 0.75 // -25% CD resonance
+		}
+		*cdPtr = baseCD
+
+	case "skill_xuanjing_yufa":
+		baseCD := 24.0 * cdScale
+		r.overclockTimer = 8.0
+		if p.SealID == "seal_juxi_yuan" {
+			resonated = true
+			r.copper += 15
+		}
+		*cdPtr = baseCD
+	default:
+		return errors.New("unknown commander skill: " + skillID)
+	}
+
+	if resonated {
+		p.ResonanceTriggers++
+		r.lastSkillEvent = p.Nickname + ":" + skillID + ":RESONANCE"
+	} else {
+		r.lastSkillEvent = p.Nickname + ":" + skillID
+	}
+	return nil
+}
+
 func (r *Room) spawnNextWaveLocked() {
 	r.wave++
 	r.phase = "wave"
-	count := 3 + r.wave*2
+	// Xuanming pve-team-size-matching principle: scale enemy wave gently with squad size (1..4)
+	playerScale := len(r.players)
+	if playerScale < 1 {
+		playerScale = 1
+	}
+	if playerScale > 4 {
+		playerScale = 4
+	}
+	count := 2 + r.wave + playerScale
 	for i := 0; i < count; i++ {
 		unitType := "dagger"
 		if i%3 == 1 {
@@ -445,6 +589,10 @@ func (r *Room) spawnNextWaveLocked() {
 		if i%2 == 1 {
 			spawnX = float64(GridWidth - 2)
 		}
+		shield := 0.0
+		if r.weeklyAffixID == 1 { // Metal week: 10% opening armor shield
+			shield = float64(hp) * 0.10
+		}
 		r.enemies[id] = &enemyEnt{
 			EnemyState: protocol.EnemyState{
 				ID:        id,
@@ -456,7 +604,8 @@ func (r *Room) spawnNextWaveLocked() {
 				MaxHP:     hp,
 				IsBoss:    def.IsBoss,
 			},
-			def: def,
+			def:         def,
+			armorShield: shield,
 		}
 	}
 }
@@ -468,6 +617,17 @@ func (r *Room) Tick(dt float64) {
 		return
 	}
 	r.tick++
+	if r.overclockTimer > 0 {
+		r.overclockTimer = math.Max(0, r.overclockTimer-dt)
+	}
+	for _, p := range r.players {
+		if p.Skill1CD > 0 {
+			p.Skill1CD = math.Max(0, p.Skill1CD-dt)
+		}
+		if p.Skill2CD > 0 {
+			p.Skill2CD = math.Max(0, p.Skill2CD-dt)
+		}
+	}
 
 	// 1. Power linkage check
 	powerNodes := make([]*buildingEnt, 0)
@@ -621,7 +781,22 @@ func (r *Room) Tick(dt float64) {
 		if !pr.FromEnemy {
 			for eid, e := range r.enemies {
 				if dist(pr.X, pr.Y, e.X, e.Y) <= 0.75 {
-					e.HP -= pr.damage
+					dmg := float64(pr.damage)
+					if e.vulnTimer > 0 {
+						dmg *= 1.18
+					}
+					if r.weeklyAffixID == 1 && (e.vulnTimer > 0 || e.HP*100 <= e.MaxHP*50) { // Metal week +18% vs vulnerable/low HP
+						dmg *= 1.18
+					}
+					if r.weeklyAffixID == 4 { // Fire week burn DoT
+						e.burnTimer = 2.0
+					}
+					if e.armorShield > 0 {
+						abs := math.Min(e.armorShield, dmg)
+						e.armorShield -= abs
+						dmg -= abs
+					}
+					e.HP -= int(math.Round(dmg))
 					hit = true
 					if e.HP <= 0 {
 						delete(r.enemies, eid)
@@ -640,7 +815,11 @@ func (r *Room) Tick(dt float64) {
 		} else {
 			for bid, b := range r.buildings {
 				if dist(pr.X, pr.Y, float64(b.TileX), float64(b.TileY)) <= 0.75 {
-					r.applyDamageToBuildingLocked(bid, b, pr.damage)
+					dmg := pr.damage
+					if r.weeklyAffixID == 5 { // Earth week enemy +12% dmg, countered by shield reflect
+						dmg = int(math.Round(float64(dmg) * 1.12))
+					}
+					r.applyDamageToBuildingLocked(bid, b, dmg)
 					hit = true
 					break
 				}
@@ -648,6 +827,22 @@ func (r *Room) Tick(dt float64) {
 		}
 		if hit || pr.ttl <= 0 || pr.X < -1 || pr.X > GridWidth+1 || pr.Y < -1 || pr.Y > GridHeight+1 {
 			delete(r.projectiles, pid)
+		}
+	}
+	// Tick enemy vulnerability & burn status
+	for eid, e := range r.enemies {
+		if e.vulnTimer > 0 {
+			e.vulnTimer = math.Max(0, e.vulnTimer-dt)
+		}
+		if e.burnTimer > 0 {
+			e.burnTimer = math.Max(0, e.burnTimer-dt)
+			if r.tick%10 == 0 {
+				e.HP -= 6
+				if e.HP <= 0 {
+					delete(r.enemies, eid)
+					r.enemiesSlain++
+				}
+			}
 		}
 	}
 
@@ -664,6 +859,15 @@ func (r *Room) Tick(dt float64) {
 }
 
 func (r *Room) applyDamageToBuildingLocked(bid int, b *buildingEnt, dmg int) {
+	// Check 太清灵盾 temporary shield pool first
+	if r.tempCoreShield > 0 && dmg > 0 {
+		abs := math.Min(r.tempCoreShield, float64(dmg))
+		r.tempCoreShield -= abs
+		dmg -= int(abs)
+		if dmg <= 0 {
+			return
+		}
+	}
 	// Check force-projector shield absorption first
 	for _, sb := range r.buildings {
 		if BlockCatalog[sb.BlockType].IsShield && sb.shieldPool > 0 {
@@ -831,6 +1035,8 @@ func (r *Room) Snapshot() protocol.ServerSnapshot {
 		RoomID:          r.id,
 		RoomCode:        r.code,
 		MapID:           r.mapID,
+		WeeklyAffixID:   r.weeklyAffixID,
+		SeasonID:        r.seasonID,
 		Tick:            r.tick,
 		Phase:           r.phase,
 		Wave:            r.wave,
@@ -842,6 +1048,8 @@ func (r *Room) Snapshot() protocol.ServerSnapshot {
 		CoreMaxHP:       r.coreMaxHP,
 		SharedThemeID:   r.sharedThemeID,
 		SharedMapSkinID: r.sharedMapSkinID,
+		LastSkillEvent:  r.lastSkillEvent,
+		LastFireworkBy:  r.lastFireworkBy,
 		CombatBonus:     0,
 		ServerMs:      time.Now().UnixMilli(),
 		Affixes:       append([]string(nil), r.affixes...),
