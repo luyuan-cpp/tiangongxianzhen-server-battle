@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luyuan-java/tiangongxianzhen-server-battle/internal/protocol"
-	"github.com/luyuan-java/tiangongxianzhen-server-battle/internal/ws"
+	"github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/protocol"
+	"github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/ws"
 )
 
 func TestCORSPreflightAndWSReconnectAndSettlement(t *testing.T) {

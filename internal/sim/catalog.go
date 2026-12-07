@@ -1,6 +1,6 @@
 package sim
 
-import "github.com/luyuan-java/tiangongxianzhen-server-battle/internal/protocol"
+import "github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/protocol"
 
 type BlockDef struct {
 	Type           string

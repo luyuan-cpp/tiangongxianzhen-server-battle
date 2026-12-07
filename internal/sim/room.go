@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/luyuan-java/tiangongxianzhen-server-battle/internal/protocol"
+	"github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/protocol"
 )
 
 const (

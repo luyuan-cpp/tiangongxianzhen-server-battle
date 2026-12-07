@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luyuan-java/tiangongxianzhen-server-battle/internal/protocol"
+	"github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/protocol"
 )
 
 func TestFairplayRejectsCombatBonus(t *testing.T) {

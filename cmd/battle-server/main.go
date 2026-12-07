@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/luyuan-java/tiangongxianzhen-server-battle/internal/server"
+	"github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/server"
 )
 
 func main() {
