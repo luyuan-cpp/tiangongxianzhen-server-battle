@@ -31,19 +31,22 @@ func TestCoopFactoryDefenseSimulationAndSettlement(t *testing.T) {
 	var settled atomic.Bool
 	var settledVictory atomic.Bool
 	room, err := NewRoom(protocol.CreateRoomRequest{
-		RoomID:        "r-coop-1",
-		RoomCode:      "TG8888",
-		Mode:          "standard",
-		MaxWaves:      2,
-		Affixes:       []string{"rich_veins"},
-		SharedThemeID: "theme_spring_wealth_hall",
+		RoomID:          "r-coop-1",
+		RoomCode:        "TG8888",
+		Mode:            "standard",
+		MapID:           "jade_spring_realm",
+		MaxWaves:        2,
+		ExtraRerolls:    1,
+		Affixes:         []string{"rich_veins"},
+		SharedThemeID:   "theme_spring_wealth_hall",
+		SharedMapSkinID: "map_skin_spring_wealth_set",
 		Players: []protocol.RoomPlayerSeed{
 			{PlayerID: "p1", Nickname: "道友甲", SkinID: "skin_caishen_qdao"},
 			{PlayerID: "p2", Nickname: "道友乙", SkinID: "skin_jinyuanbao"},
 		},
 	}, func(cb protocol.SettlementCallback) {
-		if cb.CombatBonus != 0 {
-			t.Errorf("settlement combat_bonus must be 0, got %d", cb.CombatBonus)
+		if cb.CombatBonus != 0 || cb.MapID != "jade_spring_realm" || cb.SharedMapSkinID != "map_skin_spring_wealth_set" {
+			t.Errorf("unexpected settlement metadata: %+v", cb)
 		}
 		settledVictory.Store(cb.Victory)
 		settled.Store(true)

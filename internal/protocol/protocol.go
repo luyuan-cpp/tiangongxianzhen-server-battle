@@ -87,21 +87,26 @@ type RoomPlayerSeed struct {
 type CreateRoomRequest struct {
 	RoomID              string           `json:"room_id"`
 	RoomCode            string           `json:"room_code"`
-	Mode                string           `json:"mode"` // standard | endless
+	Mode                string           `json:"mode"`   // standard | endless
+	MapID               string           `json:"map_id"` // default_spirit_valley | jade_spring_realm | artisan_foundry
 	MaxWaves            int              `json:"max_waves"`
+	ExtraRerolls        int              `json:"extra_rerolls"` // Bounded [0..1] from voluntary ad / ad-free card
 	Affixes             []string         `json:"affixes"`
 	SharedThemeID       string           `json:"shared_theme_id"`
+	SharedMapSkinID     string           `json:"shared_map_skin_id"`
 	PlatformCallbackURL string           `json:"platform_callback_url"`
 	Players             []RoomPlayerSeed `json:"players"`
 }
 
 type CreateRoomResponse struct {
-	OK            bool   `json:"ok"`
-	RoomID        string `json:"room_id"`
-	RoomCode      string `json:"room_code"`
-	WSPath        string `json:"ws_path"`
-	SharedThemeID string `json:"shared_theme_id"`
-	CombatBonus   int    `json:"combat_bonus"`
+	OK              bool   `json:"ok"`
+	RoomID          string `json:"room_id"`
+	RoomCode        string `json:"room_code"`
+	MapID           string `json:"map_id"`
+	WSPath          string `json:"ws_path"`
+	SharedThemeID   string `json:"shared_theme_id"`
+	SharedMapSkinID string `json:"shared_map_skin_id"`
+	CombatBonus     int    `json:"combat_bonus"`
 }
 
 // ClientMessage is sent from Unity/WebGL clients over WSS/WS.
@@ -207,44 +212,50 @@ type PlayerSettlement struct {
 }
 
 type SettlementSummary struct {
-	Settled       bool               `json:"settled"`
-	Victory       bool               `json:"victory"`
-	WavesCleared  int                `json:"waves_cleared"`
-	EnemiesSlain  int                `json:"enemies_slain"`
-	DurationSec   int                `json:"duration_sec"`
-	SharedThemeID string             `json:"shared_theme_id"`
-	Players       []PlayerSettlement `json:"players"`
+	Settled         bool               `json:"settled"`
+	Victory         bool               `json:"victory"`
+	WavesCleared    int                `json:"waves_cleared"`
+	EnemiesSlain    int                `json:"enemies_slain"`
+	DurationSec     int                `json:"duration_sec"`
+	MapID           string             `json:"map_id"`
+	SharedThemeID   string             `json:"shared_theme_id"`
+	SharedMapSkinID string             `json:"shared_map_skin_id"`
+	Players         []PlayerSettlement `json:"players"`
 }
 
 type SettlementCallback struct {
-	RoomID        string             `json:"room_id"`
-	RoomCode      string             `json:"room_code"`
-	Victory       bool               `json:"victory"`
-	WavesCleared  int                `json:"waves_cleared"`
-	Endless       bool               `json:"endless"`
-	EnemiesSlain  int                `json:"enemies_slain"`
-	DurationSec   int                `json:"duration_sec"`
-	SharedThemeID string             `json:"shared_theme_id"`
-	CombatBonus   int                `json:"combat_bonus"`
-	Players       []PlayerSettlement `json:"players"`
+	RoomID          string             `json:"room_id"`
+	RoomCode        string             `json:"room_code"`
+	MapID           string             `json:"map_id"`
+	Victory         bool               `json:"victory"`
+	WavesCleared    int                `json:"waves_cleared"`
+	Endless         bool               `json:"endless"`
+	EnemiesSlain    int                `json:"enemies_slain"`
+	DurationSec     int                `json:"duration_sec"`
+	SharedThemeID   string             `json:"shared_theme_id"`
+	SharedMapSkinID string             `json:"shared_map_skin_id"`
+	CombatBonus     int                `json:"combat_bonus"`
+	Players         []PlayerSettlement `json:"players"`
 }
 
 // ServerSnapshot uses strictly flat structs & arrays for Unity JsonUtility compatibility.
 type ServerSnapshot struct {
-	Type           string            `json:"type"` // snapshot | pong | error
-	RoomID         string            `json:"room_id"`
-	RoomCode       string            `json:"room_code"`
-	Tick           int               `json:"tick"`
-	Phase          string            `json:"phase"` // prep | wave | encounter | victory | defeat
-	Wave           int               `json:"wave"`
-	MaxWaves       int               `json:"max_waves"`
-	Endless        bool              `json:"endless"`
-	GridWidth      int               `json:"grid_width"`
-	GridHeight     int               `json:"grid_height"`
-	CoreHP         int               `json:"core_hp"`
-	CoreMaxHP      int               `json:"core_max_hp"`
-	SharedThemeID  string            `json:"shared_theme_id"`
-	CombatBonus    int               `json:"combat_bonus"`
+	Type            string            `json:"type"` // snapshot | pong | error
+	RoomID          string            `json:"room_id"`
+	RoomCode        string            `json:"room_code"`
+	MapID           string            `json:"map_id"`
+	Tick            int               `json:"tick"`
+	Phase           string            `json:"phase"` // prep | wave | encounter | victory | defeat
+	Wave            int               `json:"wave"`
+	MaxWaves        int               `json:"max_waves"`
+	Endless         bool              `json:"endless"`
+	GridWidth       int               `json:"grid_width"`
+	GridHeight      int               `json:"grid_height"`
+	CoreHP          int               `json:"core_hp"`
+	CoreMaxHP       int               `json:"core_max_hp"`
+	SharedThemeID   string            `json:"shared_theme_id"`
+	SharedMapSkinID string            `json:"shared_map_skin_id"`
+	CombatBonus     int               `json:"combat_bonus"`
 	ServerMs       int64             `json:"server_ms"`
 	EchoClientMs   int64             `json:"echo_client_ms"`
 	ErrorMessage   string            `json:"error_message"`

@@ -120,12 +120,14 @@ func (s *BattleServer) handleCreateRoom(w http.ResponseWriter, r *http.Request) 
 	go s.runRoomLoop(mr)
 
 	writeJSON(w, http.StatusOK, protocol.CreateRoomResponse{
-		OK:            true,
-		RoomID:        room.ID(),
-		RoomCode:      req.RoomCode,
-		WSPath:        "/ws",
-		SharedThemeID: req.SharedThemeID,
-		CombatBonus:   0,
+		OK:              true,
+		RoomID:          room.ID(),
+		RoomCode:        req.RoomCode,
+		MapID:           req.MapID,
+		WSPath:          "/ws",
+		SharedThemeID:   req.SharedThemeID,
+		SharedMapSkinID: req.SharedMapSkinID,
+		CombatBonus:     0,
 	})
 }
 

@@ -44,9 +44,11 @@ type Room struct {
 	id                  string
 	code                string
 	mode                string
+	mapID               string
 	endless             bool
 	maxWaves            int
 	sharedThemeID       string
+	sharedMapSkinID     string
 	platformCallbackURL string
 	affixes             []string
 	activeBuffs         []string
@@ -103,13 +105,24 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		}
 	}
 
+	mapID := req.MapID
+	if mapID == "" {
+		mapID = "default_spirit_valley"
+	}
+	rerolls := 1
+	if req.ExtraRerolls > 0 {
+		rerolls = 2 // Strictly capped at +1 bonus reroll (0 stat advantage)
+	}
+
 	r := &Room{
 		id:                  req.RoomID,
 		code:                req.RoomCode,
 		mode:                req.Mode,
+		mapID:               mapID,
 		endless:             endless,
 		maxWaves:            maxWaves,
 		sharedThemeID:       req.SharedThemeID,
+		sharedMapSkinID:     req.SharedMapSkinID,
 		platformCallbackURL: req.PlatformCallbackURL,
 		affixes:             affixes,
 		activeBuffs:         []string{},
@@ -120,7 +133,7 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		coreHP:              BlockCatalog["core-shard"].MaxHP,
 		coreMaxHP:           BlockCatalog["core-shard"].MaxHP,
 		nextEntityID:        1,
-		rerollsLeft:         1,
+		rerollsLeft:         rerolls,
 		miningMult:          1.0,
 		fireRateMult:        1.0,
 		costDiscount:        1.0,
@@ -149,12 +162,18 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		}
 	}
 
-	// Place central Spirit Core
+	// Place central Spirit Core and map-specific starter layout (all fair, 0-P2W)
 	r.placeRawBuilding("core-shard", CoreTileX, CoreTileY, 0, "system")
-	// Starter drill + turret so players immediately see live production & defense
 	r.placeRawBuilding("mechanical-drill", CoreTileX-2, CoreTileY, 0, "system")
 	r.placeRawBuilding("conveyor", CoreTileX-1, CoreTileY, 0, "system")
 	r.placeRawBuilding("duo", CoreTileX+2, CoreTileY, 0, "system")
+	if mapID == "jade_spring_realm" {
+		r.placeRawBuilding("copper-wall", CoreTileX+3, CoreTileY, 0, "system")
+		r.placeRawBuilding("copper-wall", CoreTileX-3, CoreTileY, 0, "system")
+	} else if mapID == "artisan_foundry" {
+		r.placeRawBuilding("conveyor", CoreTileX-1, CoreTileY+1, 0, "system")
+		r.placeRawBuilding("power-node", CoreTileX, CoreTileY+2, 0, "system")
+	}
 
 	for i, p := range req.Players {
 		r.players[p.PlayerID] = &protocol.PlayerState{
@@ -750,27 +769,31 @@ func (r *Room) finishLocked(victory bool) {
 	sort.Slice(plist, func(i, j int) bool { return plist[i].PlayerID < plist[j].PlayerID })
 
 	r.settlement = protocol.SettlementSummary{
-		Settled:       true,
-		Victory:       victory,
-		WavesCleared:  r.wave,
-		EnemiesSlain:  r.enemiesSlain,
-		DurationSec:   dur,
-		SharedThemeID: r.sharedThemeID,
-		Players:       plist,
+		Settled:         true,
+		Victory:         victory,
+		WavesCleared:    r.wave,
+		EnemiesSlain:    r.enemiesSlain,
+		DurationSec:     dur,
+		MapID:           r.mapID,
+		SharedThemeID:   r.sharedThemeID,
+		SharedMapSkinID: r.sharedMapSkinID,
+		Players:         plist,
 	}
 
 	if r.onSettle != nil {
 		cb := protocol.SettlementCallback{
-			RoomID:        r.id,
-			RoomCode:      r.code,
-			Victory:       victory,
-			WavesCleared:  r.wave,
-			Endless:       r.endless,
-			EnemiesSlain:  r.enemiesSlain,
-			DurationSec:   dur,
-			SharedThemeID: r.sharedThemeID,
-			CombatBonus:   0,
-			Players:       plist,
+			RoomID:          r.id,
+			RoomCode:        r.code,
+			MapID:           r.mapID,
+			Victory:         victory,
+			WavesCleared:    r.wave,
+			Endless:         r.endless,
+			EnemiesSlain:    r.enemiesSlain,
+			DurationSec:     dur,
+			SharedThemeID:   r.sharedThemeID,
+			SharedMapSkinID: r.sharedMapSkinID,
+			CombatBonus:     0,
+			Players:         plist,
 		}
 		go r.onSettle(cb)
 	}
@@ -804,20 +827,22 @@ func (r *Room) Snapshot() protocol.ServerSnapshot {
 	sort.Slice(projs, func(i, j int) bool { return projs[i].ID < projs[j].ID })
 
 	return protocol.ServerSnapshot{
-		Type:          "snapshot",
-		RoomID:        r.id,
-		RoomCode:      r.code,
-		Tick:          r.tick,
-		Phase:         r.phase,
-		Wave:          r.wave,
-		MaxWaves:      r.maxWaves,
-		Endless:       r.endless,
-		GridWidth:     GridWidth,
-		GridHeight:    GridHeight,
-		CoreHP:        r.coreHP,
-		CoreMaxHP:     r.coreMaxHP,
-		SharedThemeID: r.sharedThemeID,
-		CombatBonus:   0,
+		Type:            "snapshot",
+		RoomID:          r.id,
+		RoomCode:        r.code,
+		MapID:           r.mapID,
+		Tick:            r.tick,
+		Phase:           r.phase,
+		Wave:            r.wave,
+		MaxWaves:        r.maxWaves,
+		Endless:         r.endless,
+		GridWidth:       GridWidth,
+		GridHeight:      GridHeight,
+		CoreHP:          r.coreHP,
+		CoreMaxHP:       r.coreMaxHP,
+		SharedThemeID:   r.sharedThemeID,
+		SharedMapSkinID: r.sharedMapSkinID,
+		CombatBonus:     0,
 		ServerMs:      time.Now().UnixMilli(),
 		Affixes:       append([]string(nil), r.affixes...),
 		ActiveBuffs:   append([]string(nil), r.activeBuffs...),
