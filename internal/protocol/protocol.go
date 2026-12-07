@@ -76,6 +76,14 @@ func SignBodyHex(body []byte, secret string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func VerifyBodyHex(body []byte, sig string, secret string) bool {
+	if sig == "" {
+		return false
+	}
+	expected := SignBodyHex(body, secret)
+	return hmac.Equal([]byte(sig), []byte(expected))
+}
+
 type RoomPlayerSeed struct {
 	PlayerID    string `json:"player_id"`
 	Nickname    string `json:"nickname"`

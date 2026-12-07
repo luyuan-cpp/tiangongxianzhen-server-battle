@@ -14,34 +14,74 @@ import (
 	"github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/ws"
 )
 
-func TestCORSPreflightAndWSReconnectAndSettlement(t *testing.T) {
-	secret := "test-secret"
-	var cbReceived atomic.Bool
+func signedCreateRoom(t *testing.T, url, secret string, req protocol.CreateRoomRequest) *http.Response {
+	t.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal create room: %v", err)
+	}
+	httpReq, err := http.NewRequest(http.MethodPost, url+"/internal/rooms", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("new req: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-TG-Signature", protocol.SignBodyHex(body, secret))
+	resp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		t.Fatalf("post create room: %v", err)
+	}
+	return resp
+}
+
+func TestCORSPreflightAuthReconnectRetryAndReap(t *testing.T) {
+	secret := "test-secret-for-unit-tests-2026"
+	var cbAttempts atomic.Int32
+	var cbAccepted atomic.Bool
 	cbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := cbAttempts.Add(1)
+		// Fail first two attempts with 503 to verify settlement retry
+		if n < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		var cb protocol.SettlementCallback
 		if err := json.NewDecoder(r.Body).Decode(&cb); err == nil && cb.CombatBonus == 0 {
-			cbReceived.Store(true)
+			cbAccepted.Store(true)
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer cbSrv.Close()
 
 	bs := NewBattleServer(secret)
+	bs.SetRoomLifecycleForTest(120*time.Millisecond, 5*time.Second, 20*time.Millisecond)
+	defer bs.Shutdown()
+
 	ts := httptest.NewServer(bs.Handler())
 	defer ts.Close()
 
 	// 1. CORS OPTIONS preflight (WebGL / Minigame requirement)
-	req, _ := http.NewRequest(http.MethodOptions, ts.URL+"/internal/rooms", nil)
-	resp, err := http.DefaultClient.Do(req)
+	optReq, _ := http.NewRequest(http.MethodOptions, ts.URL+"/internal/rooms", nil)
+	optResp, err := http.DefaultClient.Do(optReq)
 	if err != nil {
 		t.Fatalf("OPTIONS failed: %v", err)
 	}
-	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("unexpected CORS response: status=%d allow-origin=%q", resp.StatusCode, resp.Header.Get("Access-Control-Allow-Origin"))
+	_ = optResp.Body.Close()
+	if optResp.StatusCode != http.StatusNoContent || optResp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("unexpected CORS response: status=%d allow-origin=%q", optResp.StatusCode, optResp.Header.Get("Access-Control-Allow-Origin"))
 	}
 
-	// 2. Create room
-	createBody, _ := json.Marshal(protocol.CreateRoomRequest{
+	// 2. Unsigned / forged /internal/rooms MUST be rejected with 401
+	unauthResp, err := http.Post(ts.URL+"/internal/rooms", "application/json", strings.NewReader(`{"room_id":"hack"}`))
+	if err != nil {
+		t.Fatalf("unsigned POST failed: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unsigned /internal/rooms, got %d", unauthResp.StatusCode)
+	}
+
+	// 3. Signed room creation succeeds
+	cResp := signedCreateRoom(t, ts.URL, secret, protocol.CreateRoomRequest{
 		RoomID:              "room-ws-1",
 		RoomCode:            "WS9999",
 		Mode:                "standard",
@@ -53,12 +93,12 @@ func TestCORSPreflightAndWSReconnectAndSettlement(t *testing.T) {
 			{PlayerID: "u2", Nickname: "招财童子"},
 		},
 	})
-	cResp, err := http.Post(ts.URL+"/internal/rooms", "application/json", bytes.NewReader(createBody))
-	if err != nil || cResp.StatusCode != http.StatusOK {
-		t.Fatalf("create room failed: %v", err)
+	_ = cResp.Body.Close()
+	if cResp.StatusCode != http.StatusOK {
+		t.Fatalf("signed create room failed: status=%d", cResp.StatusCode)
 	}
 
-	// 3. Connect both players over WS, test Ping/Pong, Emote, Disconnect & Reconnect, and Extract settlement
+	// 4. Connect both players over WS, test Ping/Pong, rapid overlapping reconnects (no closed-channel panic)
 	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?ticket="
 	t1, _ := protocol.SignTicket(protocol.JoinTicket{RoomID: "room-ws-1", PlayerID: "u1", Nickname: "青云子", ExpiresUnix: time.Now().Add(time.Minute).Unix()}, secret)
 	t2, _ := protocol.SignTicket(protocol.JoinTicket{RoomID: "room-ws-1", PlayerID: "u2", Nickname: "招财童子", ExpiresUnix: time.Now().Add(time.Minute).Unix()}, secret)
@@ -69,16 +109,30 @@ func TestCORSPreflightAndWSReconnectAndSettlement(t *testing.T) {
 	}
 	defer c1.Close()
 
-	c2, err := ws.Dial(wsBase + t2)
-	if err != nil {
-		t.Fatalf("dial p2: %v", err)
+	// Overlapping rapid reconnect storm for p2 while room is broadcasting 10Hz snapshots
+	var lastC2 *ws.Conn
+	for i := 0; i < 6; i++ {
+		tk, _ := protocol.SignTicket(protocol.JoinTicket{
+			RoomID: "room-ws-1", PlayerID: "u2", Nickname: "招财童子",
+			IsReconnect: i > 0, ExpiresUnix: time.Now().Add(time.Minute).Unix(),
+		}, secret)
+		conn, err := ws.Dial(wsBase + tk)
+		if err != nil {
+			t.Fatalf("rapid reconnect %d failed: %v", i, err)
+		}
+		if lastC2 != nil {
+			_ = lastC2.Close()
+		}
+		lastC2 = conn
 	}
+	_ = t2
+	defer lastC2.Close()
 
 	// Ping / Pong
 	pingBytes, _ := json.Marshal(protocol.ClientMessage{Type: "ping", ClientMs: 123456})
 	_ = c1.WriteText(pingBytes)
 	gotPong := false
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 12; i++ {
 		_, payload, err := c1.ReadMessage()
 		if err != nil {
 			t.Fatalf("read p1: %v", err)
@@ -96,26 +150,26 @@ func TestCORSPreflightAndWSReconnectAndSettlement(t *testing.T) {
 		t.Fatal("expected pong reply")
 	}
 
-	// Disconnect p2 and reconnect with reconnect ticket
-	_ = c2.Close()
-	time.Sleep(40 * time.Millisecond)
-	t2Re, _ := protocol.SignTicket(protocol.JoinTicket{RoomID: "room-ws-1", PlayerID: "u2", Nickname: "招财童子", IsReconnect: true, ExpiresUnix: time.Now().Add(time.Minute).Unix()}, secret)
-	c2Re, err := ws.Dial(wsBase + t2Re)
-	if err != nil {
-		t.Fatalf("reconnect p2: %v", err)
-	}
-	defer c2Re.Close()
-
+	// Emote + Extract settlement
 	emoteBytes, _ := json.Marshal(protocol.ClientMessage{Type: "send_emote", EmoteID: "emote_gongxi_facai"})
-	_ = c2Re.WriteText(emoteBytes)
+	_ = lastC2.WriteText(emoteBytes)
 	extBytes, _ := json.Marshal(protocol.ClientMessage{Type: "finish_extract"})
 	_ = c1.WriteText(extBytes)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !cbReceived.Load() {
-		time.Sleep(30 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !cbAccepted.Load() {
+		time.Sleep(25 * time.Millisecond)
 	}
-	if !cbReceived.Load() {
-		t.Fatal("expected signed settlement callback to platform server")
+	if !cbAccepted.Load() || cbAttempts.Load() != 3 {
+		t.Fatalf("expected settlement retry to succeed on 3rd attempt, accepted=%v attempts=%d", cbAccepted.Load(), cbAttempts.Load())
+	}
+
+	// 5. Verify settled room is reaped cleanly after reapGrace (no memory/goroutine leak)
+	reapDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(reapDeadline) && bs.roomCount() > 0 {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if bs.roomCount() != 0 {
+		t.Fatalf("expected settled room to be reaped, active rooms=%d", bs.roomCount())
 	}
 }

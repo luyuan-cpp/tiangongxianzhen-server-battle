@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -18,18 +19,77 @@ type clientConn struct {
 	playerID string
 	ws       *ws.Conn
 	sendCh   chan []byte
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func (c *clientConn) trySend(b []byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	select {
+	case c.sendCh <- b:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *clientConn) closeOnce() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	close(c.sendCh)
+	c.mu.Unlock()
+	_ = c.ws.Close()
 }
 
 type managedRoom struct {
-	room    *sim.Room
-	mu      sync.Mutex
-	clients map[string]*clientConn
-	stopCh  chan struct{}
+	room       *sim.Room
+	mu         sync.Mutex
+	clients    map[string]*clientConn
+	lastActive time.Time
+	stopCh     chan struct{}
+	stopOnce   sync.Once
+}
+
+func (mr *managedRoom) stop() {
+	mr.stopOnce.Do(func() {
+		close(mr.stopCh)
+	})
+}
+
+func (mr *managedRoom) touch() {
+	mr.mu.Lock()
+	mr.lastActive = time.Now()
+	mr.mu.Unlock()
+}
+
+func (mr *managedRoom) closeAllClients() {
+	mr.mu.Lock()
+	conns := make([]*clientConn, 0, len(mr.clients))
+	for pid, cc := range mr.clients {
+		conns = append(conns, cc)
+		delete(mr.clients, pid)
+	}
+	mr.mu.Unlock()
+	for _, cc := range conns {
+		cc.closeOnce()
+	}
 }
 
 type BattleServer struct {
-	secret  string
-	httpCli *http.Client
+	secret       string
+	httpCli      *http.Client
+	reapGrace    time.Duration
+	idleTTL      time.Duration
+	retryBackoff time.Duration
 
 	mu    sync.RWMutex
 	rooms map[string]*managedRoom
@@ -37,9 +97,40 @@ type BattleServer struct {
 
 func NewBattleServer(secret string) *BattleServer {
 	return &BattleServer{
-		secret:  secret,
-		httpCli: &http.Client{Timeout: 5 * time.Second},
-		rooms:   make(map[string]*managedRoom),
+		secret:       secret,
+		httpCli:      &http.Client{Timeout: 5 * time.Second},
+		reapGrace:    60 * time.Second,
+		idleTTL:      10 * time.Minute,
+		retryBackoff: 300 * time.Millisecond,
+		rooms:        make(map[string]*managedRoom),
+	}
+}
+
+func (s *BattleServer) SetRoomLifecycleForTest(reapGrace, idleTTL, retryBackoff time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if reapGrace > 0 {
+		s.reapGrace = reapGrace
+	}
+	if idleTTL > 0 {
+		s.idleTTL = idleTTL
+	}
+	if retryBackoff > 0 {
+		s.retryBackoff = retryBackoff
+	}
+}
+
+func (s *BattleServer) Shutdown() {
+	s.mu.Lock()
+	rooms := make([]*managedRoom, 0, len(s.rooms))
+	for id, mr := range s.rooms {
+		rooms = append(rooms, mr)
+		delete(s.rooms, id)
+	}
+	s.mu.Unlock()
+	for _, mr := range rooms {
+		mr.stop()
+		mr.closeAllClients()
 	}
 }
 
@@ -95,13 +186,22 @@ func (s *BattleServer) handleCreateRoom(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if !protocol.VerifyBodyHex(body, r.Header.Get("X-TG-Signature"), s.secret) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "missing or invalid X-TG-Signature"})
+		return
+	}
 	var req protocol.CreateRoomRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	room, err := sim.NewRoom(req, func(cb protocol.SettlementCallback) {
-		s.postSettlement(req.PlatformCallbackURL, cb)
+		go s.postSettlement(req.PlatformCallbackURL, cb)
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -109,11 +209,16 @@ func (s *BattleServer) handleCreateRoom(w http.ResponseWriter, r *http.Request) 
 	}
 
 	mr := &managedRoom{
-		room:    room,
-		clients: make(map[string]*clientConn),
-		stopCh:  make(chan struct{}),
+		room:       room,
+		clients:    make(map[string]*clientConn),
+		lastActive: time.Now(),
+		stopCh:     make(chan struct{}),
 	}
 	s.mu.Lock()
+	if old, exists := s.rooms[room.ID()]; exists {
+		old.stop()
+		old.closeAllClients()
+	}
 	s.rooms[room.ID()] = mr
 	s.mu.Unlock()
 
@@ -133,6 +238,10 @@ func (s *BattleServer) handleCreateRoom(w http.ResponseWriter, r *http.Request) 
 
 func (s *BattleServer) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 	roomID := strings.TrimPrefix(r.URL.Path, "/internal/rooms/")
+	if !protocol.VerifyBodyHex([]byte(roomID), r.Header.Get("X-TG-Signature"), s.secret) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "missing or invalid X-TG-Signature"})
+		return
+	}
 	s.mu.RLock()
 	mr, ok := s.rooms[roomID]
 	s.mu.RUnlock()
@@ -176,12 +285,13 @@ func (s *BattleServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		sendCh:   make(chan []byte, 32),
 	}
 	mr.mu.Lock()
-	if old, exists := mr.clients[ticket.PlayerID]; exists {
-		close(old.sendCh)
-		_ = old.ws.Close()
-	}
+	old := mr.clients[ticket.PlayerID]
 	mr.clients[ticket.PlayerID] = cc
+	mr.lastActive = time.Now()
 	mr.mu.Unlock()
+	if old != nil {
+		old.closeOnce()
+	}
 
 	// Send immediate authoritative snapshot on join/reconnect
 	s.enqueueSnapshot(cc, mr.room.Snapshot())
@@ -192,14 +302,17 @@ func (s *BattleServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 func (s *BattleServer) readPump(mr *managedRoom, cc *clientConn) {
 	defer func() {
-		mr.room.PlayerDisconnect(cc.playerID)
 		mr.mu.Lock()
-		if cur, ok := mr.clients[cc.playerID]; ok && cur == cc {
+		isCurrent := mr.clients[cc.playerID] == cc
+		if isCurrent {
 			delete(mr.clients, cc.playerID)
-			close(cc.sendCh)
+			mr.lastActive = time.Now()
 		}
 		mr.mu.Unlock()
-		_ = cc.ws.Close()
+		if isCurrent {
+			mr.room.PlayerDisconnect(cc.playerID)
+		}
+		cc.closeOnce()
 		s.broadcastSnapshot(mr)
 	}()
 
@@ -208,6 +321,7 @@ func (s *BattleServer) readPump(mr *managedRoom, cc *clientConn) {
 		if err != nil {
 			return
 		}
+		mr.touch()
 		var msg protocol.ClientMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
 			continue
@@ -241,6 +355,7 @@ func (s *BattleServer) writePump(cc *clientConn) {
 	for msg := range cc.sendCh {
 		_ = cc.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if err := cc.ws.WriteText(msg); err != nil {
+			cc.closeOnce()
 			return
 		}
 	}
@@ -251,10 +366,7 @@ func (s *BattleServer) enqueueSnapshot(cc *clientConn, snap protocol.ServerSnaps
 	if err != nil {
 		return
 	}
-	select {
-	case cc.sendCh <- b:
-	default:
-	}
+	cc.trySend(b)
 }
 
 func (s *BattleServer) broadcastSnapshot(mr *managedRoom) {
@@ -263,13 +375,24 @@ func (s *BattleServer) broadcastSnapshot(mr *managedRoom) {
 		return
 	}
 	mr.mu.Lock()
-	defer mr.mu.Unlock()
+	conns := make([]*clientConn, 0, len(mr.clients))
 	for _, cc := range mr.clients {
-		select {
-		case cc.sendCh <- b:
-		default:
-		}
+		conns = append(conns, cc)
 	}
+	mr.mu.Unlock()
+	for _, cc := range conns {
+		cc.trySend(b)
+	}
+}
+
+func (s *BattleServer) reapRoom(mr *managedRoom) {
+	s.mu.Lock()
+	if cur, ok := s.rooms[mr.room.ID()]; ok && cur == mr {
+		delete(s.rooms, mr.room.ID())
+	}
+	s.mu.Unlock()
+	mr.stop()
+	mr.closeAllClients()
 }
 
 func (s *BattleServer) runRoomLoop(mr *managedRoom) {
@@ -289,7 +412,30 @@ func (s *BattleServer) runRoomLoop(mr *managedRoom) {
 			snap := mr.room.Snapshot()
 			if snap.Settlement.Settled {
 				s.broadcastSnapshot(mr)
+				s.mu.RLock()
+				grace := s.reapGrace
+				s.mu.RUnlock()
+				timer := time.NewTimer(grace)
+				select {
+				case <-mr.stopCh:
+					timer.Stop()
+				case <-timer.C:
+					s.reapRoom(mr)
+				}
 				return
+			}
+			// Reap abandoned rooms with 0 connected players after idleTTL
+			if subTick%20 == 0 {
+				s.mu.RLock()
+				ttl := s.idleTTL
+				s.mu.RUnlock()
+				mr.mu.Lock()
+				emptyIdle := len(mr.clients) == 0 && time.Since(mr.lastActive) >= ttl
+				mr.mu.Unlock()
+				if emptyIdle {
+					s.reapRoom(mr)
+					return
+				}
 			}
 		}
 	}
@@ -303,18 +449,36 @@ func (s *BattleServer) postSettlement(callbackURL string, cb protocol.Settlement
 	if err != nil {
 		return
 	}
-	req, err := http.NewRequest(http.MethodPost, callbackURL, bytes.NewReader(body))
-	if err != nil {
-		return
+	sig := protocol.SignBodyHex(body, s.secret)
+	s.mu.RLock()
+	baseBackoff := s.retryBackoff
+	s.mu.RUnlock()
+
+	waits := []time.Duration{0, baseBackoff, baseBackoff * 3}
+	for attempt, wait := range waits {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		req, err := http.NewRequest(http.MethodPost, callbackURL, bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-TG-Signature", sig)
+		resp, err := s.httpCli.Do(req)
+		if err != nil {
+			log.Printf("settlement callback attempt %d failed for room %s: %v", attempt+1, cb.RoomID, err)
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return
+		}
+		log.Printf("settlement callback attempt %d returned %d for room %s", attempt+1, resp.StatusCode, cb.RoomID)
+		if resp.StatusCode < 500 {
+			return // Client/auth/fairplay rejection should not be retried blindly
+		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-TG-Signature", protocol.SignBodyHex(body, s.secret))
-	resp, err := s.httpCli.Do(req)
-	if err != nil {
-		log.Printf("settlement callback failed for room %s: %v", cb.RoomID, err)
-		return
-	}
-	_ = resp.Body.Close()
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
