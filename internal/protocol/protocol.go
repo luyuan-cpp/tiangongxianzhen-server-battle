@@ -1,0 +1,261 @@
+package protocol
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+// JoinTicket is issued by server-platform and verified by server-battle.
+// Fair-play hard invariant: CombatBonus MUST always be 0.
+type JoinTicket struct {
+	RoomID       string `json:"room_id"`
+	PlayerID     string `json:"player_id"`
+	Nickname     string `json:"nickname"`
+	SkinID       string `json:"skin_id"`
+	RoomThemeID  string `json:"room_theme_id"`
+	CombatBonus  int    `json:"combat_bonus"`
+	ExpiresUnix  int64  `json:"expires_unix"`
+	IsReconnect  bool   `json:"is_reconnect"`
+}
+
+func SignTicket(t JoinTicket, secret string) (string, error) {
+	if t.CombatBonus != 0 {
+		return "", errors.New("fairplay violation: join ticket combat_bonus must be 0")
+	}
+	payload, err := json.Marshal(t)
+	if err != nil {
+		return "", err
+	}
+	enc := base64.RawURLEncoding.EncodeToString(payload)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(enc))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return enc + "." + sig, nil
+}
+
+func VerifyTicket(token string, secret string, now time.Time) (JoinTicket, error) {
+	var t JoinTicket
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return t, errors.New("invalid ticket format")
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(parts[0]))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(parts[1]), []byte(expected)) {
+		return t, errors.New("invalid ticket signature")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return t, err
+	}
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return t, err
+	}
+	if t.CombatBonus != 0 {
+		return t, errors.New("fairplay violation: non-zero combat_bonus rejected")
+	}
+	if t.ExpiresUnix > 0 && now.Unix() > t.ExpiresUnix {
+		return t, errors.New("ticket expired")
+	}
+	if t.RoomID == "" || t.PlayerID == "" {
+		return t, errors.New("ticket missing room_id or player_id")
+	}
+	return t, nil
+}
+
+func SignBodyHex(body []byte, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+type RoomPlayerSeed struct {
+	PlayerID    string `json:"player_id"`
+	Nickname    string `json:"nickname"`
+	SkinID      string `json:"skin_id"`
+	RoomThemeID string `json:"room_theme_id"`
+	CombatBonus int    `json:"combat_bonus"`
+}
+
+type CreateRoomRequest struct {
+	RoomID              string           `json:"room_id"`
+	RoomCode            string           `json:"room_code"`
+	Mode                string           `json:"mode"` // standard | endless
+	MaxWaves            int              `json:"max_waves"`
+	Affixes             []string         `json:"affixes"`
+	SharedThemeID       string           `json:"shared_theme_id"`
+	PlatformCallbackURL string           `json:"platform_callback_url"`
+	Players             []RoomPlayerSeed `json:"players"`
+}
+
+type CreateRoomResponse struct {
+	OK            bool   `json:"ok"`
+	RoomID        string `json:"room_id"`
+	RoomCode      string `json:"room_code"`
+	WSPath        string `json:"ws_path"`
+	SharedThemeID string `json:"shared_theme_id"`
+	CombatBonus   int    `json:"combat_bonus"`
+}
+
+// ClientMessage is sent from Unity/WebGL clients over WSS/WS.
+type ClientMessage struct {
+	Type        string  `json:"type"` // move_builder | place_block | remove_block | deploy_blueprint | start_wave | choose_encounter | reroll_encounter | skip_encounter | send_emote | finish_extract | ping
+	Seq         int     `json:"seq"`
+	X           float64 `json:"x"`
+	Y           float64 `json:"y"`
+	TileX       int     `json:"tile_x"`
+	TileY       int     `json:"tile_y"`
+	BlockType   string  `json:"block_type"`
+	Rotation    int     `json:"rotation"`
+	BlueprintID string  `json:"blueprint_id"`
+	ChoiceID    string  `json:"choice_id"`
+	EmoteID     string  `json:"emote_id"`
+	ClientMs    int64   `json:"client_ms"`
+}
+
+type ResourceEntry struct {
+	ItemID string `json:"item_id"`
+	Amount int    `json:"amount"`
+}
+
+type PlayerState struct {
+	PlayerID    string  `json:"player_id"`
+	Nickname    string  `json:"nickname"`
+	SkinID      string  `json:"skin_id"`
+	Online      bool    `json:"online"`
+	X           float64 `json:"x"`
+	Y           float64 `json:"y"`
+	BuiltCount  int     `json:"built_count"`
+	KillsAssist int     `json:"kills_assist"`
+	CombatBonus int     `json:"combat_bonus"`
+}
+
+type BuildingState struct {
+	ID         int     `json:"id"`
+	BlockType  string  `json:"block_type"`
+	SpriteKey  string  `json:"sprite_key"`
+	TileX      int     `json:"tile_x"`
+	TileY      int     `json:"tile_y"`
+	Rotation   int     `json:"rotation"`
+	HP         int     `json:"hp"`
+	MaxHP      int     `json:"max_hp"`
+	Powered    bool    `json:"powered"`
+	PulseAlpha float64 `json:"pulse_alpha"` // Drives regen-projector-glow.png
+	ShieldLoad float64 `json:"shield_load"` // Drives force-projector shield visuals
+	OwnerID    string  `json:"owner_id"`
+}
+
+type EnemyState struct {
+	ID         int     `json:"id"`
+	UnitType   string  `json:"unit_type"`
+	SpriteKey  string  `json:"sprite_key"`
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	HP         int     `json:"hp"`
+	MaxHP      int     `json:"max_hp"`
+	WeaponHeat float64 `json:"weapon_heat"` // Drives merui-weapon-heat.png
+	IsBoss     bool    `json:"is_boss"`
+}
+
+type ProjectileState struct {
+	ID             int     `json:"id"`
+	ProjectileType string  `json:"projectile_type"`
+	FrontSpriteKey string  `json:"front_sprite_key"`
+	BackSpriteKey  string  `json:"back_sprite_key"`
+	X              float64 `json:"x"`
+	Y              float64 `json:"y"`
+	AngleDeg       float64 `json:"angle_deg"`
+	FromEnemy      bool    `json:"from_enemy"`
+}
+
+type EncounterOption struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	IconKey     string `json:"icon_key"`
+}
+
+type EncounterState struct {
+	Active          bool              `json:"active"`
+	RerollsLeft     int               `json:"rerolls_left"`
+	SkipCopperBonus int               `json:"skip_copper_bonus"`
+	SkipLeadBonus   int               `json:"skip_lead_bonus"`
+	Options         []EncounterOption `json:"options"`
+}
+
+type EmoteBroadcast struct {
+	PlayerID string `json:"player_id"`
+	Nickname string `json:"nickname"`
+	EmoteID  string `json:"emote_id"`
+	Tick     int    `json:"tick"`
+}
+
+type PlayerSettlement struct {
+	PlayerID     string `json:"player_id"`
+	Nickname     string `json:"nickname"`
+	BuiltCount   int    `json:"built_count"`
+	KillsAssist  int    `json:"kills_assist"`
+	PassXPEarned int    `json:"pass_xp_earned"`
+	SpiritJade   int    `json:"spirit_jade"`
+}
+
+type SettlementSummary struct {
+	Settled       bool               `json:"settled"`
+	Victory       bool               `json:"victory"`
+	WavesCleared  int                `json:"waves_cleared"`
+	EnemiesSlain  int                `json:"enemies_slain"`
+	DurationSec   int                `json:"duration_sec"`
+	SharedThemeID string             `json:"shared_theme_id"`
+	Players       []PlayerSettlement `json:"players"`
+}
+
+type SettlementCallback struct {
+	RoomID        string             `json:"room_id"`
+	RoomCode      string             `json:"room_code"`
+	Victory       bool               `json:"victory"`
+	WavesCleared  int                `json:"waves_cleared"`
+	Endless       bool               `json:"endless"`
+	EnemiesSlain  int                `json:"enemies_slain"`
+	DurationSec   int                `json:"duration_sec"`
+	SharedThemeID string             `json:"shared_theme_id"`
+	CombatBonus   int                `json:"combat_bonus"`
+	Players       []PlayerSettlement `json:"players"`
+}
+
+// ServerSnapshot uses strictly flat structs & arrays for Unity JsonUtility compatibility.
+type ServerSnapshot struct {
+	Type           string            `json:"type"` // snapshot | pong | error
+	RoomID         string            `json:"room_id"`
+	RoomCode       string            `json:"room_code"`
+	Tick           int               `json:"tick"`
+	Phase          string            `json:"phase"` // prep | wave | encounter | victory | defeat
+	Wave           int               `json:"wave"`
+	MaxWaves       int               `json:"max_waves"`
+	Endless        bool              `json:"endless"`
+	GridWidth      int               `json:"grid_width"`
+	GridHeight     int               `json:"grid_height"`
+	CoreHP         int               `json:"core_hp"`
+	CoreMaxHP      int               `json:"core_max_hp"`
+	SharedThemeID  string            `json:"shared_theme_id"`
+	CombatBonus    int               `json:"combat_bonus"`
+	ServerMs       int64             `json:"server_ms"`
+	EchoClientMs   int64             `json:"echo_client_ms"`
+	ErrorMessage   string            `json:"error_message"`
+	Affixes        []string          `json:"affixes"`
+	ActiveBuffs    []string          `json:"active_buffs"`
+	Resources      []ResourceEntry   `json:"resources"`
+	Players        []PlayerState     `json:"players"`
+	Buildings      []BuildingState   `json:"buildings"`
+	Enemies        []EnemyState      `json:"enemies"`
+	Projectiles    []ProjectileState `json:"projectiles"`
+	Encounter      EncounterState    `json:"encounter"`
+	LastEmote      EmoteBroadcast    `json:"last_emote"`
+	Settlement     SettlementSummary `json:"settlement"`
+}
