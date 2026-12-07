@@ -168,8 +168,8 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 	r.placeRawBuilding("conveyor", CoreTileX-1, CoreTileY, 0, "system")
 	r.placeRawBuilding("duo", CoreTileX+2, CoreTileY, 0, "system")
 	if mapID == "jade_spring_realm" {
-		r.placeRawBuilding("copper-wall", CoreTileX+3, CoreTileY, 0, "system")
-		r.placeRawBuilding("copper-wall", CoreTileX-3, CoreTileY, 0, "system")
+		r.placeRawBuilding("copper-wall", CoreTileX+3, CoreTileY+2, 0, "system")
+		r.placeRawBuilding("copper-wall", CoreTileX-3, CoreTileY+2, 0, "system")
 	} else if mapID == "artisan_foundry" {
 		r.placeRawBuilding("conveyor", CoreTileX-1, CoreTileY+1, 0, "system")
 		r.placeRawBuilding("power-node", CoreTileX, CoreTileY+2, 0, "system")
