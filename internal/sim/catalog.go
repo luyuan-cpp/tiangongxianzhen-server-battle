@@ -82,7 +82,7 @@ var BlockCatalog = map[string]BlockDef{
 	},
 	"arc": {
 		Type: "arc", Name: "引雷符塔", SpriteKey: "blocks/turrets/arc",
-		CopperCost: 45, LeadCost: 30, MaxHP: 240, Range: 6.0, Damage: 34, FireCooldown: 0.80, ProjectileType: "laser-bolt",
+		CopperCost: 45, LeadCost: 30, MaxHP: 240, Range: 6.0, Damage: 34, FireCooldown: 0.80, ProjectileType: "large-orb",
 	},
 	"hail": {
 		Type: "hail", Name: "天火炮台", SpriteKey: "blocks/turrets/hail",
@@ -101,7 +101,7 @@ var BlockCatalog = map[string]BlockDef{
 // EnemyCatalog includes Merui (using the repaired merui-weapon-heat.png glow layer).
 var EnemyCatalog = map[string]EnemyDef{
 	"dagger": {
-		Type: "dagger", SpriteKey: "units/dagger", MaxHP: 110, Speed: 1.9, Damage: 10, Range: 3.5, FireCooldown: 1.0, ProjectileType: "bolt",
+		Type: "dagger", SpriteKey: "units/dagger", MaxHP: 110, Speed: 1.9, Damage: 10, Range: 3.5, FireCooldown: 1.0, ProjectileType: "bullet",
 	},
 	"crawler": {
 		Type: "crawler", SpriteKey: "units/crawler", MaxHP: 80, Speed: 2.5, Damage: 24, Range: 1.4, FireCooldown: 1.2, ProjectileType: "mine-bullet",
@@ -110,20 +110,20 @@ var EnemyCatalog = map[string]EnemyDef{
 		Type: "merui", SpriteKey: "units/merui", MaxHP: 170, Speed: 1.6, Damage: 18, Range: 4.5, FireCooldown: 0.95, ProjectileType: "circle-bullet",
 	},
 	"fortress": {
-		Type: "fortress", SpriteKey: "units/fortress", MaxHP: 520, Speed: 1.1, Damage: 36, Range: 5.5, FireCooldown: 1.4, ProjectileType: "missile", IsBoss: true,
+		Type: "fortress", SpriteKey: "units/fortress", MaxHP: 520, Speed: 1.1, Damage: 36, Range: 5.5, FireCooldown: 1.4, ProjectileType: "missile-large", IsBoss: true,
 	},
 }
 
-// ProjectileCatalog covers all 8 repaired front/back projectile layer pairs from commit 5f300b7.
+// ProjectileCatalog covers all 8 exact repaired front/back projectile layer pairs from commit 5f300b7.
 var ProjectileCatalog = map[string]ProjectileVisual{
 	"bullet":        {FrontSpriteKey: "effects/bullet", BackSpriteKey: "effects/bullet-back", Speed: 14.0},
-	"missile":       {FrontSpriteKey: "effects/missile", BackSpriteKey: "effects/missile-back", Speed: 10.0},
-	"bolt":          {FrontSpriteKey: "effects/bolt", BackSpriteKey: "effects/bolt-back", Speed: 13.0},
-	"shell":         {FrontSpriteKey: "effects/shell", BackSpriteKey: "effects/shell-back", Speed: 12.0},
-	"laser-bolt":    {FrontSpriteKey: "effects/laser-bolt", BackSpriteKey: "effects/laser-bolt-back", Speed: 16.0},
-	"mine-bullet":   {FrontSpriteKey: "effects/mine-bullet", BackSpriteKey: "effects/mine-bullet-back", Speed: 9.0},
 	"circle-bullet": {FrontSpriteKey: "effects/circle-bullet", BackSpriteKey: "effects/circle-bullet-back", Speed: 11.0},
 	"large-bomb":    {FrontSpriteKey: "effects/large-bomb", BackSpriteKey: "effects/large-bomb-back", Speed: 8.5},
+	"large-orb":     {FrontSpriteKey: "effects/large-orb", BackSpriteKey: "effects/large-orb-back", Speed: 13.0},
+	"mine-bullet":   {FrontSpriteKey: "effects/mine-bullet", BackSpriteKey: "effects/mine-bullet-back", Speed: 9.0},
+	"missile":       {FrontSpriteKey: "effects/missile", BackSpriteKey: "effects/missile-back", Speed: 10.5},
+	"missile-large": {FrontSpriteKey: "effects/missile-large", BackSpriteKey: "effects/missile-large-back", Speed: 9.5},
+	"shell":         {FrontSpriteKey: "effects/shell", BackSpriteKey: "effects/shell-back", Speed: 12.0},
 }
 
 // BlueprintCatalog provides one-click co-op array formations.
