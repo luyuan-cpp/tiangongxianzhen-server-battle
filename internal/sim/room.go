@@ -28,11 +28,18 @@ type buildingEnt struct {
 
 type enemyEnt struct {
 	protocol.EnemyState
-	def        EnemyDef
-	fireTimer  float64
-	vulnTimer  float64 // Armor break / vulnerability from 紫霄雷阵
-	burnTimer  float64 // Fire weekly affix DoT
+	def         EnemyDef
+	fireTimer   float64
+	vulnTimer   float64 // Armor break / vulnerability from 紫霄雷阵
+	burnTimer   float64 // Fire weekly affix DoT
 	armorShield float64 // Metal weekly affix 10% armor shield
+	aiState     int
+	lane        int
+	targetID    int
+	thinkTimer  float64
+	commitTimer float64
+	strafeDir   float64
+	interrupted bool
 }
 
 type projEnt struct {
@@ -87,6 +94,9 @@ type Room struct {
 	occupied    map[[2]int]int
 	enemies     map[int]*enemyEnt
 	projectiles map[int]*projEnt
+	director    *enemyDirector
+	advisor     TacticAdvisor
+	botBrains   map[string]*botBrain
 	encounter   protocol.EncounterState
 	lastEmote   protocol.EmoteBroadcast
 	settlement  protocol.SettlementSummary
@@ -161,9 +171,12 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		occupied:            make(map[[2]int]int),
 		enemies:             make(map[int]*enemyEnt),
 		projectiles:         make(map[int]*projEnt),
+		director:            newEnemyDirector(req.RoomID),
+		botBrains:           make(map[string]*botBrain),
 		onSettle:            onSettle,
 	}
 
+	enableAITeammate := false
 	for _, a := range affixes {
 		switch a {
 		case "rich_veins":
@@ -173,6 +186,8 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 			r.waveDelayMult *= 0.65
 		case "iron_carapace":
 			r.enemyHPMult *= 1.25
+		case "ai_teammate":
+			enableAITeammate = true
 		}
 	}
 
@@ -197,24 +212,67 @@ func NewRoom(req protocol.CreateRoomRequest, onSettle func(cb protocol.Settlemen
 		{-1.5, -1.6}, {1.5, -1.6}, {-2.2, 1.4}, {2.2, 1.4}, {0.0, -2.5},
 	}
 	for i, p := range req.Players {
-		s1 := p.Skill1ID
+		s1, s2, seal := p.Skill1ID, p.Skill2ID, p.SealID
+		nick := p.Nickname
+		botPersona := ""
+		online := false
+		if p.IsBot {
+			brain := newBotBrain(req.RoomID, p.PlayerID, p.BotPersona)
+			r.botBrains[p.PlayerID] = brain
+			botPersona = brain.persona
+			online = true
+			ds1, ds2, dseal, dnick := defaultBotLoadout(brain.persona)
+			if s1 == "" {
+				s1 = ds1
+			}
+			if s2 == "" {
+				s2 = ds2
+			}
+			if seal == "" {
+				seal = dseal
+			}
+			if nick == "" {
+				nick = dnick
+			}
+		}
 		if s1 == "" {
 			s1 = "skill_pozhen_leizhen"
 		}
-		s2 := p.Skill2ID
 		if s2 == "" {
 			s2 = "skill_taiping_lingdun"
 		}
-		seal := p.SealID
 		if seal == "" {
 			seal = "seal_pozhen_rui"
 		}
 		off := spawnOffsets[i%len(spawnOffsets)]
 		r.players[p.PlayerID] = &protocol.PlayerState{
 			PlayerID:    p.PlayerID,
-			Nickname:    p.Nickname,
+			Nickname:    nick,
 			SkinID:      p.SkinID,
-			Online:      false,
+			Online:      online,
+			IsBot:       p.IsBot,
+			BotPersona:  botPersona,
+			X:           float64(CoreTileX) + off[0],
+			Y:           float64(CoreTileY) + off[1],
+			Skill1ID:    s1,
+			Skill2ID:    s2,
+			SealID:      seal,
+			CombatBonus: 0,
+		}
+	}
+	if enableAITeammate && len(r.players) < 5 && len(r.botBrains) == 0 {
+		botID := "ai_companion_1"
+		brain := newBotBrain(req.RoomID, botID, "")
+		r.botBrains[botID] = brain
+		s1, s2, seal, nick := defaultBotLoadout(brain.persona)
+		off := spawnOffsets[len(r.players)%len(spawnOffsets)]
+		r.players[botID] = &protocol.PlayerState{
+			PlayerID:    botID,
+			Nickname:    nick,
+			SkinID:      "skin_caishen_qdao",
+			Online:      true,
+			IsBot:       true,
+			BotPersona:  brain.persona,
 			X:           float64(CoreTileX) + off[0],
 			Y:           float64(CoreTileY) + off[1],
 			Skill1ID:    s1,
@@ -494,12 +552,27 @@ func (r *Room) castCommanderSkillLocked(p *protocol.PlayerState, skillID string,
 	switch skillID {
 	case "skill_pozhen_leizhen":
 		baseCD := 18.0 * cdScale
-		for _, e := range r.enemies {
+		for eid, e := range r.enemies {
 			if dist(e.X, e.Y, tx, ty) <= 6.5 {
 				e.HP -= 55
 				e.vulnTimer = 6.0
+				e.interrupted = true
 				if p.SealID == "seal_pozhen_rui" && e.armorShield > 0 {
 					e.armorShield = 0
+				}
+				if r.director != nil {
+					r.director.recordEnemyDamage(e.X, e.Y, 55, e.HP <= 0)
+				}
+				if e.HP <= 0 {
+					delete(r.enemies, eid)
+					r.enemiesSlain++
+					r.copper += 8
+					r.lead += 5
+					for _, pl := range r.players {
+						if pl.Online {
+							pl.KillsAssist++
+						}
+					}
 				}
 			}
 		}
@@ -560,11 +633,26 @@ func (r *Room) castCommanderSkillLocked(p *protocol.PlayerState, skillID string,
 			burst += 35
 			burnDur = 10.0
 		}
-		for _, e := range r.enemies {
+		for eid, e := range r.enemies {
 			if dist(e.X, e.Y, tx, ty) <= 6.5 {
 				e.HP -= burst
+				e.interrupted = true
 				if burnDur > e.burnTimer {
 					e.burnTimer = burnDur
+				}
+				if r.director != nil {
+					r.director.recordEnemyDamage(e.X, e.Y, float64(burst), e.HP <= 0)
+				}
+				if e.HP <= 0 {
+					delete(r.enemies, eid)
+					r.enemiesSlain++
+					r.copper += 8
+					r.lead += 5
+					for _, pl := range r.players {
+						if pl.Online {
+							pl.KillsAssist++
+						}
+					}
 				}
 			}
 		}
@@ -594,44 +682,9 @@ func (r *Room) spawnNextWaveLocked() {
 		playerScale = 5
 	}
 	count := 2 + r.wave + playerScale
-	for i := 0; i < count; i++ {
-		unitType := "dagger"
-		if i%3 == 1 {
-			unitType = "crawler"
-		} else if i%3 == 2 || r.wave >= 2 {
-			unitType = "merui"
-		}
-		if r.wave%5 == 0 && i == count-1 {
-			unitType = "fortress"
-		}
-		def := EnemyCatalog[unitType]
-		id := r.nextEntityID
-		r.nextEntityID++
-		hp := int(math.Round(float64(def.MaxHP) * (1.0 + 0.12*float64(r.wave-1)) * r.enemyHPMult))
-		spawnX := 1.0
-		spawnY := float64(4 + (i*3)%(GridHeight-8))
-		if i%2 == 1 {
-			spawnX = float64(GridWidth - 2)
-		}
-		shield := 0.0
-		if r.weeklyAffixID == 1 { // Metal week: 10% opening armor shield
-			shield = float64(hp) * 0.10
-		}
-		r.enemies[id] = &enemyEnt{
-			EnemyState: protocol.EnemyState{
-				ID:        id,
-				UnitType:  def.Type,
-				SpriteKey: def.SpriteKey,
-				X:         spawnX,
-				Y:         spawnY,
-				HP:        hp,
-				MaxHP:     hp,
-				IsBoss:    def.IsBoss,
-			},
-			def:         def,
-			armorShield: shield,
-		}
-	}
+	r.director.planWave(r.wave, count)
+	// Spawn Echelon 0 immediately so scouts telegraph the wave lane on tick 0.
+	r.tickPendingSpawnsLocked(0)
 }
 
 func (r *Room) Tick(dt float64) {
@@ -729,13 +782,17 @@ func (r *Room) Tick(dt float64) {
 		}
 	}
 
-	// 3. Prep countdown -> auto wave start
+	// 3. Prep countdown -> auto wave start, staggered echelon spawns, and opt-in bot teammates
 	if r.phase == "prep" {
 		r.wavePrepTimer -= dt
 		if r.wavePrepTimer <= 0 {
 			r.spawnNextWaveLocked()
 		}
 	}
+	if r.phase == "wave" {
+		r.tickPendingSpawnsLocked(dt)
+	}
+	r.stepBotTeammatesLocked(dt)
 
 	// 4. Turrets fire at nearest enemy
 	for _, b := range r.buildings {
@@ -768,31 +825,15 @@ func (r *Room) Tick(dt float64) {
 		}
 	}
 
-	// 5. Enemies advance toward nearest building / core and fire
-	for _, e := range r.enemies {
-		if e.WeaponHeat > 0 {
-			e.WeaponHeat = math.Max(0, e.WeaponHeat-dt*1.2)
-		}
-		targetB := r.nearestBuildingLocked(e.X, e.Y)
-		if targetB == nil {
-			continue
-		}
-		tx, ty := float64(targetB.TileX), float64(targetB.TileY)
-		d := dist(e.X, e.Y, tx, ty)
-		if d > e.def.Range*0.85 {
-			dx, dy := (tx-e.X)/d, (ty-e.Y)/d
-			e.X += dx * e.def.Speed * dt
-			e.Y += dy * e.def.Speed * dt
-		}
-		if e.fireTimer > 0 {
-			e.fireTimer -= dt
-		}
-		if d <= e.def.Range && e.fireTimer <= 0 {
-			e.fireTimer = e.def.FireCooldown
-			if e.UnitType == "merui" {
-				e.WeaponHeat = 1.0 // Triggers merui-weapon-heat.png glow layer
-			}
-			r.spawnProjectileLocked(e.def.ProjectileType, e.X, e.Y, tx, ty, e.def.Damage, true)
+	// 5. Enemies execute human-like mini-FSM, target scoring, and heat-guided flanking
+	enemyIDs := make([]int, 0, len(r.enemies))
+	for eid := range r.enemies {
+		enemyIDs = append(enemyIDs, eid)
+	}
+	sort.Ints(enemyIDs)
+	for _, eid := range enemyIDs {
+		if e, ok := r.enemies[eid]; ok {
+			r.stepEnemyAILocked(e, dt)
 		}
 	}
 
@@ -822,6 +863,9 @@ func (r *Room) Tick(dt float64) {
 					}
 					e.HP -= int(math.Round(dmg))
 					hit = true
+					if r.director != nil {
+						r.director.recordEnemyDamage(e.X, e.Y, dmg, e.HP <= 0)
+					}
 					if e.HP <= 0 {
 						delete(r.enemies, eid)
 						r.enemiesSlain++
@@ -871,13 +915,18 @@ func (r *Room) Tick(dt float64) {
 	}
 
 	// 7. Wave clear / Victory / Encounter transition
-	if r.phase == "wave" && len(r.enemies) == 0 {
+	pendingLeft := 0
+	if r.director != nil {
+		pendingLeft = len(r.director.pendingSpawns)
+	}
+	if r.phase == "wave" && len(r.enemies) == 0 && pendingLeft == 0 {
 		if !r.endless && r.wave >= r.maxWaves {
 			r.finishLocked(true)
 		} else {
 			r.phase = "encounter"
 			r.encounterIdx = (r.wave - 1) % len(EncounterPool)
 			r.refreshEncounterOptionsLocked()
+			r.requestAsyncWaveAdviceLocked()
 		}
 	}
 }
@@ -907,6 +956,9 @@ func (r *Room) applyDamageToBuildingLocked(bid int, b *buildingEnt, dmg int) {
 		}
 	}
 	b.HP -= dmg
+	if r.director != nil {
+		r.director.recordBuildingDamage(float64(b.TileX), float64(b.TileY), dmg, b.HP <= 0)
+	}
 	if b.BlockType == "core-shard" {
 		r.coreHP = maxInt(0, b.HP)
 		if r.coreHP <= 0 {
@@ -949,19 +1001,6 @@ func (r *Room) spawnProjectileLocked(ptype string, sx, sy, tx, ty float64, dmg i
 		damage: dmg,
 		ttl:    2.2,
 	}
-}
-
-func (r *Room) nearestBuildingLocked(x, y float64) *buildingEnt {
-	var best *buildingEnt
-	bestD := 1e9
-	for _, b := range r.buildings {
-		d := dist(x, y, float64(b.TileX), float64(b.TileY))
-		if d < bestD {
-			bestD = d
-			best = b
-		}
-	}
-	return best
 }
 
 func (r *Room) finishLocked(victory bool) {
@@ -1054,6 +1093,13 @@ func (r *Room) Snapshot() protocol.ServerSnapshot {
 	}
 	sort.Slice(projs, func(i, j int) bool { return projs[i].ID < projs[j].ID })
 
+	aiPersona, aiTactic, aiIntent := "", "", ""
+	if r.director != nil {
+		aiPersona = r.director.persona
+		aiTactic = r.director.activeTactic
+		aiIntent = r.director.intentHint
+	}
+
 	return protocol.ServerSnapshot{
 		Type:            "snapshot",
 		RoomID:          r.id,
@@ -1074,6 +1120,9 @@ func (r *Room) Snapshot() protocol.ServerSnapshot {
 		SharedMapSkinID: r.sharedMapSkinID,
 		LastSkillEvent:  r.lastSkillEvent,
 		LastFireworkBy:  r.lastFireworkBy,
+		AiPersona:       aiPersona,
+		AiTactic:        aiTactic,
+		AiIntentHint:    aiIntent,
 		CombatBonus:     0,
 		ServerMs:      time.Now().UnixMilli(),
 		Affixes:       append([]string(nil), r.affixes...),
