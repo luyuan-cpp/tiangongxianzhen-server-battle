@@ -255,6 +255,8 @@ type EnemyState struct {
 	Y          float64 `json:"y"`
 	HP         int     `json:"hp"`
 	MaxHP      int     `json:"max_hp"`
+	Armor      int     `json:"armor"`
+	IsFlying   bool    `json:"is_flying"`
 	WeaponHeat float64 `json:"weapon_heat"` // Drives merui-weapon-heat.png
 	IsBoss     bool    `json:"is_boss"`
 }
@@ -370,6 +372,7 @@ type ServerSnapshot struct {
 	LastSkillEvent  string            `json:"last_skill_event"`
 	LastFireworkBy  string            `json:"last_firework_by"`
 	LastVoiceCue    string            `json:"last_voice_cue"`
+	NextWavePreview string            `json:"next_wave_preview"`
 	AiPersona       string            `json:"ai_persona"`
 	AiTactic        string            `json:"ai_tactic"`
 	AiIntentHint    string            `json:"ai_intent_hint"`

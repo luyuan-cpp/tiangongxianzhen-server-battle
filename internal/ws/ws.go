@@ -128,6 +128,7 @@ func computeAccept(key string) string {
 }
 
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.netConn.SetWriteDeadline(t) }
+func (c *Conn) SetReadDeadline(t time.Time) error  { return c.netConn.SetReadDeadline(t) }
 func (c *Conn) Close() error                       { return c.netConn.Close() }
 
 func (c *Conn) ReadMessage() (int, []byte, error) {

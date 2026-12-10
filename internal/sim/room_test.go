@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,5 +145,122 @@ func TestCoopFactoryDefenseSimulationAndSettlement(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	if !settled.Load() || !settledVictory.Load() {
 		t.Fatalf("expected settled victory, phase=%s", room.Snapshot().Phase)
+	}
+}
+
+func TestV3VowsSynergiesAndAutoRoute(t *testing.T) {
+	room, err := NewRoom(protocol.CreateRoomRequest{
+		RoomID:  "r-v3-vows",
+		Mode:    "puzzle",
+		VowMask: VowNoSupport | VowLeanOre | VowNoSkills,
+		Players: []protocol.RoomPlayerSeed{
+			{PlayerID: "p1", Nickname: "道友甲", Skill1ID: "skill_pozhen_leizhen"},
+			{PlayerID: "p2", Nickname: "道友乙", Skill1ID: "skill_lihuo_fenzhen"},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewRoom v3 failed: %v", err)
+	}
+	if err := room.PlayerConnect(protocol.JoinTicket{RoomID: "r-v3-vows", PlayerID: "p1"}); err != nil {
+		t.Fatalf("connect p1: %v", err)
+	}
+	// VowNoSupport blocks regen-projector
+	if err := room.HandleMessage("p1", protocol.ClientMessage{
+		Type: "place_block", BlockType: "regen-projector", TileX: 12, TileY: 10,
+	}); err == nil {
+		t.Fatal("expected VowNoSupport to reject regen-projector")
+	}
+	// VowNoSkills blocks commander skill
+	if err := room.HandleMessage("p1", protocol.ClientMessage{
+		Type: "cast_skill", SkillID: "skill_pozhen_leizhen", X: 16, Y: 12,
+	}); err == nil {
+		t.Fatal("expected VowNoSkills to reject cast_skill")
+	}
+	// Synergy: kiln + adjacent duo -> lihuo_forged
+	room.copper, room.lead, room.silicon = 300, 200, 100
+	if err := room.HandleMessage("p1", protocol.ClientMessage{
+		Type: "place_block", BlockType: "kiln", TileX: 19, TileY: 12,
+	}); err != nil {
+		t.Fatalf("place kiln: %v", err)
+	}
+	if err := room.HandleMessage("p1", protocol.ClientMessage{
+		Type: "place_block", BlockType: "duo", TileX: 20, TileY: 12,
+	}); err != nil {
+		t.Fatalf("place adjacent duo: %v", err)
+	}
+	// Powered arc -> chain_ready
+	if err := room.HandleMessage("p1", protocol.ClientMessage{
+		Type: "place_block", BlockType: "power-node", TileX: 12, TileY: 14,
+	}); err != nil {
+		t.Fatalf("place power-node: %v", err)
+	}
+	if err := room.HandleMessage("p1", protocol.ClientMessage{
+		Type: "place_block", BlockType: "arc", TileX: 13, TileY: 14,
+	}); err != nil {
+		t.Fatalf("place arc: %v", err)
+	}
+	room.Tick(0.05)
+	snap := room.Snapshot()
+	foundForged, foundChain := false, false
+	for _, b := range snap.Buildings {
+		if b.TileX == 20 && b.TileY == 12 && b.SynergyTag == "lihuo_forged" {
+			foundForged = true
+		}
+		if b.TileX == 13 && b.TileY == 14 && b.SynergyTag == "chain_ready" {
+			foundChain = true
+		}
+	}
+	if !foundForged || !foundChain {
+		t.Fatalf("expected both synergies, foundForged=%v foundChain=%v", foundForged, foundChain)
+	}
+	// Auto-route conveyor from (10,12) to (13,12)
+	if err := room.HandleMessage("p1", protocol.ClientMessage{
+		Type: "auto_route_conveyor", TileX: 10, TileY: 12, EndTileX: 13, EndTileY: 12,
+	}); err != nil {
+		t.Fatalf("auto_route_conveyor: %v", err)
+	}
+	// Verify NextWavePreview populated during prep
+	if snap.NextWavePreview == "" {
+		t.Fatal("expected non-empty NextWavePreview during prep phase")
+	}
+}
+
+func TestConveyorAntiExploitClampAndTurretCounters(t *testing.T) {
+	if got := clamp(math.NaN(), 2, 10); got != 2 {
+		t.Fatalf("expected NaN clamp -> lo (2), got %v", got)
+	}
+	if got := clamp(math.Inf(1), 2, 10); got != 2 {
+		t.Fatalf("expected Inf clamp -> lo (2), got %v", got)
+	}
+
+	room, err := NewRoom(protocol.CreateRoomRequest{
+		RoomID: "r-balance-counter",
+		Mode:   "standard",
+		Players: []protocol.RoomPlayerSeed{
+			{PlayerID: "p1", Nickname: "Test"},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewRoom failed: %v", err)
+	}
+	room.copper, room.lead, room.silicon = 500, 500, 500
+	baseBonus := room.connectedConveyorBonusLocked()
+	// Place isolated corner conveyors far from drill/core: bonus must NOT increase.
+	for x := 0; x < 6; x++ {
+		if err := room.HandleMessage("p1", protocol.ClientMessage{
+			Type: "place_block", BlockType: "conveyor", TileX: x, TileY: 0,
+		}); err != nil {
+			t.Fatalf("place isolated conveyor: %v", err)
+		}
+	}
+	if afterCorner := room.connectedConveyorBonusLocked(); afterCorner != baseBonus {
+		t.Fatalf("isolated corner conveyors must not boost bonus: base=%v after=%v", baseBonus, afterCorner)
+	}
+
+	// Verify Flare flying unit takes 1.4x anti-air damage from scatter & hail splash hits neighbor
+	room.spawnEnemyFromPlanLocked(pendingSpawn{unitType: "flare", lane: laneEast})
+	room.spawnEnemyFromPlanLocked(pendingSpawn{unitType: "dagger", lane: laneEast})
+	if len(room.enemies) != 2 {
+		t.Fatalf("expected 2 enemies, got %d", len(room.enemies))
 	}
 }

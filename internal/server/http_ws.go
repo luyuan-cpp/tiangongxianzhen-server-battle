@@ -54,6 +54,7 @@ type managedRoom struct {
 	room       *sim.Room
 	mu         sync.Mutex
 	clients    map[string]*clientConn
+	spectators map[*clientConn]struct{}
 	lastActive time.Time
 	stopCh     chan struct{}
 	stopOnce   sync.Once
@@ -211,11 +212,18 @@ func (s *BattleServer) handleCreateRoom(w http.ResponseWriter, r *http.Request) 
 	mr := &managedRoom{
 		room:       room,
 		clients:    make(map[string]*clientConn),
+		spectators: make(map[*clientConn]struct{}),
 		lastActive: time.Now(),
 		stopCh:     make(chan struct{}),
 	}
 	s.mu.Lock()
-	if old, exists := s.rooms[room.ID()]; exists {
+	old, exists := s.rooms[room.ID()]
+	if !exists && len(s.rooms) >= 1024 {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "room capacity reached"})
+		return
+	}
+	if exists {
 		old.stop()
 		old.closeAllClients()
 	}
@@ -274,6 +282,27 @@ func (s *BattleServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	if ticket.IsSpectator {
+		cc := &clientConn{
+			playerID: ticket.PlayerID,
+			ws:       conn,
+			sendCh:   make(chan []byte, 32),
+		}
+		mr.mu.Lock()
+		if mr.spectators == nil {
+			mr.spectators = make(map[*clientConn]struct{})
+		}
+		mr.spectators[cc] = struct{}{}
+		specCount := len(mr.spectators)
+		mr.lastActive = time.Now()
+		mr.mu.Unlock()
+		mr.room.SetSpectatorCount(specCount)
+
+		s.enqueueSnapshot(cc, mr.room.Snapshot())
+		go s.writePump(cc)
+		s.readSpectatorPump(mr, cc, ticket)
+		return
+	}
 	if err := mr.room.PlayerConnect(ticket); err != nil {
 		_ = conn.Close()
 		return
@@ -300,6 +329,53 @@ func (s *BattleServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	s.readPump(mr, cc)
 }
 
+func (s *BattleServer) readSpectatorPump(mr *managedRoom, cc *clientConn, ticket protocol.JoinTicket) {
+	defer func() {
+		mr.mu.Lock()
+		delete(mr.spectators, cc)
+		specCount := len(mr.spectators)
+		mr.mu.Unlock()
+		mr.room.SetSpectatorCount(specCount)
+		cc.closeOnce()
+		s.broadcastSnapshot(mr)
+	}()
+
+	winStart := time.Now()
+	msgCount := 0
+	for {
+		_ = cc.ws.SetReadDeadline(time.Now().Add(35 * time.Second))
+		_, data, err := cc.ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		if now := time.Now(); now.Sub(winStart) >= time.Second {
+			winStart = now
+			msgCount = 0
+		}
+		msgCount++
+		if msgCount > 20 {
+			continue
+		}
+		var msg protocol.ClientMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if msg.Type == "ping" {
+			s.enqueueSnapshot(cc, protocol.ServerSnapshot{
+				Type: "pong", RoomID: mr.room.ID(), ServerMs: time.Now().UnixMilli(), EchoClientMs: msg.ClientMs,
+			})
+			continue
+		}
+		if err := mr.room.HandleSpectatorMessage(ticket, msg); err != nil {
+			s.enqueueSnapshot(cc, protocol.ServerSnapshot{
+				Type: "error", RoomID: mr.room.ID(), ErrorMessage: err.Error(),
+			})
+			continue
+		}
+		s.broadcastSnapshot(mr)
+	}
+}
+
 func (s *BattleServer) readPump(mr *managedRoom, cc *clientConn) {
 	defer func() {
 		mr.mu.Lock()
@@ -316,10 +392,21 @@ func (s *BattleServer) readPump(mr *managedRoom, cc *clientConn) {
 		s.broadcastSnapshot(mr)
 	}()
 
+	winStart := time.Now()
+	msgCount := 0
 	for {
+		_ = cc.ws.SetReadDeadline(time.Now().Add(35 * time.Second))
 		_, data, err := cc.ws.ReadMessage()
 		if err != nil {
 			return
+		}
+		if now := time.Now(); now.Sub(winStart) >= time.Second {
+			winStart = now
+			msgCount = 0
+		}
+		msgCount++
+		if msgCount > 45 {
+			continue
 		}
 		mr.touch()
 		var msg protocol.ClientMessage
@@ -347,7 +434,9 @@ func (s *BattleServer) readPump(mr *managedRoom, cc *clientConn) {
 			s.enqueueSnapshot(cc, errSnap)
 			continue
 		}
-		s.broadcastSnapshot(mr)
+		if msg.Type != "move_builder" {
+			s.broadcastSnapshot(mr)
+		}
 	}
 }
 

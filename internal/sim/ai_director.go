@@ -2,10 +2,12 @@ package sim
 
 import (
 	"context"
+	"fmt"
 	"hash/fnv"
 	"math"
 	"math/rand"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/protocol"
@@ -489,10 +491,16 @@ func (d *enemyDirector) buildEchelons(wave, count int) []pendingSpawn {
 
 func (d *enemyDirector) pickUnitForRole(wave int, isFlank bool, idx int) string {
 	if isFlank {
+		if wave >= 3 && idx%3 == 2 {
+			return "flare"
+		}
 		if d.persona == personaRaider || idx%2 == 0 {
 			return "crawler"
 		}
 		return "dagger"
+	}
+	if wave >= 3 && idx%4 == 2 {
+		return "flare"
 	}
 	switch d.persona {
 	case personaSiege:
@@ -519,6 +527,31 @@ func (d *enemyDirector) pickUnitForRole(wave int, isFlank bool, idx int) string 
 	}
 }
 
+func (d *enemyDirector) previewNextWave(nextWave int) string {
+	if nextWave <= 0 {
+		return ""
+	}
+	laneNames := []string{"西", "东", "北", "南"}
+	laneName := "西"
+	if nextWave > 1 && d != nil && d.primaryLane >= 0 && d.primaryLane < len(laneNames) {
+		laneName = laneNames[d.primaryLane]
+	}
+	tags := make([]string, 0, 3)
+	if nextWave >= 3 {
+		tags = append(tags, "飞蠓空袭(散射/雷枢)")
+	}
+	if nextWave >= 2 {
+		tags = append(tags, "重甲(电弧破甲)")
+	}
+	if nextWave%5 == 0 {
+		tags = append(tags, "重装巨兽Boss")
+	}
+	if len(tags) == 0 {
+		return fmt.Sprintf("第%d波 · %s路轻装试探", nextWave, laneName)
+	}
+	return fmt.Sprintf("第%d波 · %s路 · %s", nextWave, laneName, strings.Join(tags, "+"))
+}
+
 func spawnPointForLane(lane int, offset float64) (float64, float64) {
 	switch lane {
 	case laneWest:
@@ -539,7 +572,11 @@ func (r *Room) spawnEnemyFromPlanLocked(ps pendingSpawn) {
 	}
 	id := r.nextEntityID
 	r.nextEntityID++
-	hp := int(math.Round(float64(def.MaxHP) * (1.0 + 0.12*float64(r.wave-1)) * r.enemyHPMult))
+	waveScale := 1.0 + 0.14*float64(r.wave-1)
+	if r.wave >= 3 {
+		waveScale = math.Pow(1.13, float64(r.wave-1))
+	}
+	hp := int(math.Round(float64(def.MaxHP) * waveScale * r.enemyHPMult))
 	sx, sy := spawnPointForLane(ps.lane, ps.offset)
 	shield := 0.0
 	if r.weeklyAffixID == 1 { // Metal week: 10% opening armor shield
@@ -558,7 +595,9 @@ func (r *Room) spawnEnemyFromPlanLocked(ps pendingSpawn) {
 			Y:         sy,
 			HP:        hp,
 			MaxHP:     hp,
+			Armor:     def.Armor,
 			IsBoss:    def.IsBoss,
+			IsFlying:  def.IsFlying,
 		},
 		def:         def,
 		armorShield: shield,
@@ -605,6 +644,14 @@ func (r *Room) chooseEnemyTargetLocked(e *enemyEnt) *buildingEnt {
 	persona := personaSiege
 	if r.director != nil {
 		persona = r.director.persona
+	}
+
+	hasShields := false
+	for _, b := range r.buildings {
+		if BlockCatalog[b.BlockType].IsShield && b.shieldPool > 1 {
+			hasShields = true
+			break
+		}
 	}
 
 	type cand struct {
@@ -662,7 +709,7 @@ func (r *Room) chooseEnemyTargetLocked(e *enemyEnt) *buildingEnt {
 		}
 
 		// Avoid shooting into active force-projector shields if unshielded targets are nearby.
-		if !def.IsShield && r.buildingCoveredByShieldLocked(b) {
+		if hasShields && !def.IsShield && r.buildingCoveredByShieldLocked(b) {
 			score -= 2.0 * agg
 		}
 		if r.director != nil && e.UnitType != "fortress" {
@@ -768,9 +815,13 @@ func (r *Room) stepEnemyAILocked(e *enemyEnt, dt float64) {
 		dx += sepX
 		dy += sepY
 		norm := math.Hypot(dx, dy)
+		speed := e.def.Speed
+		if r.weeklyAffixID == 3 { // Water week: +10% enemy movement cadence
+			speed *= 1.10
+		}
 		if norm > 0.001 {
-			e.X = clamp(e.X+(dx/norm)*e.def.Speed*dt, 0.5, GridWidth-1.5)
-			e.Y = clamp(e.Y+(dy/norm)*e.def.Speed*dt, 0.5, GridHeight-1.5)
+			e.X = clamp(e.X+(dx/norm)*speed*dt, 0.5, GridWidth-1.5)
+			e.Y = clamp(e.Y+(dy/norm)*speed*dt, 0.5, GridHeight-1.5)
 		}
 	} else if e.aiState == aiStateSkirmish && e.UnitType == "merui" {
 		// Ranged merui subtly sidesteps while firing against shielded or contested zones.
@@ -781,6 +832,10 @@ func (r *Room) stepEnemyAILocked(e *enemyEnt, dt float64) {
 				e.Y = clamp(e.Y+perpY*e.strafeDir*e.def.Speed*0.35*dt, 0.5, GridHeight-1.5)
 			}
 		}
+	}
+
+	if r.weeklyAffixID == 2 && e.IsBoss && r.wave%2 == 0 && r.tick%5 == 0 && e.HP > 0 && e.HP < e.MaxHP {
+		e.HP++
 	}
 
 	if e.fireTimer > 0 {

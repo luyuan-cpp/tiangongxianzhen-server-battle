@@ -3,34 +3,40 @@ package sim
 import "github.com/luyuan-cpp/tiangongxianzhen-server-battle/internal/protocol"
 
 type BlockDef struct {
-	Type           string
-	Name           string
-	SpriteKey      string
-	CopperCost     int
-	LeadCost       int
-	MaxHP          int
-	Range          float64
-	Damage         int
-	FireCooldown   float64
-	ProjectileType string
-	IsDrill        bool
-	IsConveyor     bool
-	IsPowerNode    bool
-	IsRegen        bool
-	IsShield       bool
-	IsKiln         bool
+	Type            string
+	Name            string
+	SpriteKey       string
+	CopperCost      int
+	LeadCost        int
+	SiliconCost     int
+	MaxHP           int
+	Range           float64
+	Damage          int
+	FireCooldown    float64
+	ProjectileType  string
+	SplashRadius    float64
+	AntiAirMult     float64
+	ShieldBreakMult float64
+	IsDrill         bool
+	IsConveyor      bool
+	IsPowerNode     bool
+	IsRegen         bool
+	IsShield        bool
+	IsKiln          bool
 }
 
 type EnemyDef struct {
 	Type           string
 	SpriteKey      string
 	MaxHP          int
+	Armor          int
 	Speed          float64
 	Damage         int
 	Range          float64
 	FireCooldown   float64
 	ProjectileType string
 	IsBoss         bool
+	IsFlying       bool
 }
 
 type ProjectileVisual struct {
@@ -57,7 +63,7 @@ var BlockCatalog = map[string]BlockDef{
 		CopperCost: 18, LeadCost: 0, MaxHP: 140, IsDrill: true,
 	},
 	"conveyor": {
-		Type: "conveyor", Name: "灵脉传送带", SpriteKey: "blocks/distribution/conveyor-0-0",
+		Type: "conveyor", Name: "灵脉传送带", SpriteKey: "blocks/distribution/conveyors/conveyor-0-0",
 		CopperCost: 4, LeadCost: 0, MaxHP: 60, IsConveyor: true,
 	},
 	"kiln": {
@@ -73,20 +79,20 @@ var BlockCatalog = map[string]BlockDef{
 		CopperCost: 15, LeadCost: 10, MaxHP: 110, Range: 4.5, IsPowerNode: true,
 	},
 	"duo": {
-		Type: "duo", Name: "双管灵弩塔", SpriteKey: "blocks/turrets/duo",
-		CopperCost: 35, LeadCost: 0, MaxHP: 220, Range: 6.5, Damage: 18, FireCooldown: 0.45, ProjectileType: "bullet",
+		Type: "duo", Name: "双管灵弩塔", SpriteKey: "blocks/turrets/duo/duo-preview",
+		CopperCost: 35, LeadCost: 0, SiliconCost: 0, MaxHP: 220, Range: 6.5, Damage: 14, FireCooldown: 0.45, ProjectileType: "bullet",
 	},
 	"scatter": {
-		Type: "scatter", Name: "散花剑匣塔", SpriteKey: "blocks/turrets/scatter",
-		CopperCost: 40, LeadCost: 25, MaxHP: 240, Range: 7.5, Damage: 24, FireCooldown: 0.65, ProjectileType: "shell",
+		Type: "scatter", Name: "散花剑匣塔", SpriteKey: "blocks/turrets/scatter/scatter-preview",
+		CopperCost: 40, LeadCost: 25, SiliconCost: 0, MaxHP: 240, Range: 7.5, Damage: 22, FireCooldown: 0.55, ProjectileType: "shell", AntiAirMult: 1.40,
 	},
 	"arc": {
 		Type: "arc", Name: "引雷符塔", SpriteKey: "blocks/turrets/arc",
-		CopperCost: 45, LeadCost: 30, MaxHP: 240, Range: 6.0, Damage: 34, FireCooldown: 0.80, ProjectileType: "large-orb",
+		CopperCost: 45, LeadCost: 30, SiliconCost: 10, MaxHP: 240, Range: 6.0, Damage: 32, FireCooldown: 0.75, ProjectileType: "large-orb", ShieldBreakMult: 2.0,
 	},
 	"hail": {
 		Type: "hail", Name: "天火炮台", SpriteKey: "blocks/turrets/hail",
-		CopperCost: 55, LeadCost: 35, MaxHP: 260, Range: 9.0, Damage: 46, FireCooldown: 1.25, ProjectileType: "large-bomb",
+		CopperCost: 55, LeadCost: 35, SiliconCost: 15, MaxHP: 260, Range: 9.0, Damage: 52, FireCooldown: 1.25, ProjectileType: "large-bomb", SplashRadius: 2.2,
 	},
 	"regen-projector": {
 		Type: "regen-projector", Name: "生生不息愈阵", SpriteKey: "blocks/defense/regen-projector",
@@ -98,19 +104,22 @@ var BlockCatalog = map[string]BlockDef{
 	},
 }
 
-// EnemyCatalog includes Merui (using the repaired merui-weapon-heat.png glow layer).
+// EnemyCatalog includes Merui (using the repaired merui-weapon-heat.png glow layer) and Flare (air counter target).
 var EnemyCatalog = map[string]EnemyDef{
 	"dagger": {
-		Type: "dagger", SpriteKey: "units/dagger", MaxHP: 110, Speed: 1.9, Damage: 10, Range: 3.5, FireCooldown: 1.0, ProjectileType: "bullet",
+		Type: "dagger", SpriteKey: "units/dagger", MaxHP: 110, Armor: 0, Speed: 1.9, Damage: 10, Range: 3.5, FireCooldown: 1.0, ProjectileType: "bullet",
 	},
 	"crawler": {
-		Type: "crawler", SpriteKey: "units/crawler", MaxHP: 80, Speed: 2.5, Damage: 24, Range: 1.4, FireCooldown: 1.2, ProjectileType: "mine-bullet",
+		Type: "crawler", SpriteKey: "units/crawler", MaxHP: 80, Armor: 0, Speed: 2.5, Damage: 24, Range: 1.4, FireCooldown: 1.2, ProjectileType: "mine-bullet",
 	},
 	"merui": {
-		Type: "merui", SpriteKey: "units/merui", MaxHP: 170, Speed: 1.6, Damage: 18, Range: 4.5, FireCooldown: 0.95, ProjectileType: "circle-bullet",
+		Type: "merui", SpriteKey: "units/merui", MaxHP: 170, Armor: 3, Speed: 1.6, Damage: 18, Range: 4.5, FireCooldown: 0.95, ProjectileType: "circle-bullet",
+	},
+	"flare": {
+		Type: "flare", SpriteKey: "units/flare", MaxHP: 105, Armor: 0, Speed: 2.8, Damage: 12, Range: 3.8, FireCooldown: 0.9, ProjectileType: "missile", IsFlying: true,
 	},
 	"fortress": {
-		Type: "fortress", SpriteKey: "units/fortress", MaxHP: 520, Speed: 1.1, Damage: 36, Range: 5.5, FireCooldown: 1.4, ProjectileType: "missile-large", IsBoss: true,
+		Type: "fortress", SpriteKey: "units/fortress", MaxHP: 520, Armor: 8, Speed: 1.1, Damage: 36, Range: 5.5, FireCooldown: 1.4, ProjectileType: "missile-large", IsBoss: true,
 	},
 }
 
